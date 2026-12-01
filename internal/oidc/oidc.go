@@ -177,6 +177,12 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request, _ *route.Call) {
 		httpx.Error(w, r, http.StatusNotFound, "single sign-on is not configured")
 		return
 	}
+	// Each start keeps a pending sign-in, which anyone may ask for: one address cannot push
+	// out the pending sign-ins of others.
+	if wait := h.auth.Throttle(r, "oidc.login", 2*time.Second, 30); wait > 0 {
+		httpx.TooManyRequests(w, r, wait, "too many sign-ins started from this address; try again shortly")
+		return
+	}
 	p, err := h.provider(r.Context(), c)
 	if err != nil {
 		h.log.WarnContext(r.Context(), "OIDC discovery failed", "issuer", c.OIDCIssuer, "error", err.Error())

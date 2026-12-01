@@ -491,7 +491,7 @@ func (c *Client) open(ctx context.Context, repo, rawURL string, header http.Head
 		challenge := resp.Header.Clone()
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		h, life, err := proxy.Answer(ctx, c.http, challenge, c.creds.Username, c.creds.Password)
+		h, life, err := proxy.Answer(ctx, c.http, c.base.String(), challenge, c.creds.Username, c.creds.Password)
 		if errors.Is(err, proxy.ErrRefused) || errors.Is(err, proxy.ErrNeedsCredentials) {
 			return nil, "", statusError("download", http.StatusUnauthorized)
 		}

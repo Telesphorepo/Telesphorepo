@@ -95,7 +95,7 @@ func proxyProbe(json.RawMessage) string { return "/v2/" }
 // remoteAuth answers a challenge of the remote of px (format.Spec RemoteAuth) through
 // proxy.Answer with the proxy's credentials, and keeps a bearer token for its scope.
 func (f *Format) remoteAuth(ctx context.Context, px *repos.Proxy, challenge http.Header) (http.Header, error) {
-	h, life, err := proxy.Answer(ctx, nil, challenge, px.Username, px.Password)
+	h, life, err := proxy.Answer(ctx, nil, px.RemoteURL, challenge, px.Username, px.Password)
 	if err != nil {
 		return nil, err
 	}

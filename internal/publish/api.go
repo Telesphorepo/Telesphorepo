@@ -355,6 +355,11 @@ func (m *mod) publishChallenge(w http.ResponseWriter, r *http.Request, c *route.
 	if !m.h.API.Decode(w, r, &in) {
 		return
 	}
+	// A challenge writes a row for anyone who names a device: one address cannot flood them.
+	if wait := m.svc.auth.Throttle(r, "publish.challenge", time.Second, 60); wait > 0 {
+		httpx.TooManyRequests(w, r, wait, "too many challenges from this address; try again shortly")
+		return
+	}
 	var nonce string
 	var exp time.Time
 	var err error

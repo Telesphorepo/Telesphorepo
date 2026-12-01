@@ -166,3 +166,53 @@ func (s *Service) clientIP(r *http.Request) netip.Addr {
 func setRetryAfter(w http.ResponseWriter, d time.Duration) {
 	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(d.Seconds())))))
 }
+
+// throttleSet counts the requests of each client address to the routes that do work for anyone
+// who asks, without a credential (a challenge row, a pending SSO sign-in), so no one address can
+// flood them. Failed credentials count in limiterSet instead.
+type throttleSet struct {
+	mu        sync.Mutex
+	m         map[string]*throttleEntry
+	lastSweep time.Time
+}
+
+type throttleEntry struct {
+	lim  *rate.Limiter
+	seen time.Time
+}
+
+// Throttle takes one request of the client address of r from bucket, which refills one request
+// per every up to burst. It returns 0 when the request may go on, else how long the client waits.
+func (s *Service) Throttle(r *http.Request, bucket string, every time.Duration, burst int) time.Duration {
+	ip := s.clientIP(r)
+	k := bucket + "\x00?"
+	if ip.IsValid() {
+		k = bucket + "\x00" + ip.Unmap().String()
+	}
+	now := time.Now()
+	t := s.throttle
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.m[k]
+	if !ok {
+		if now.Sub(t.lastSweep) > sweepEvery || len(t.m) >= limitMax {
+			t.lastSweep = now
+			n := 0
+			for key, x := range t.m {
+				if now.Sub(x.seen) > limitIdle || len(t.m) >= limitMax {
+					delete(t.m, key)
+				}
+				if n++; n >= sweepMaxScan && len(t.m) < limitMax {
+					break
+				}
+			}
+		}
+		e = &throttleEntry{lim: rate.NewLimiter(rate.Every(every), burst)}
+		t.m[k] = e
+	}
+	e.seen = now
+	if e.lim.AllowN(now, 1) {
+		return 0
+	}
+	return time.Duration(math.Ceil((1 - e.lim.TokensAt(now)) * float64(every)))
+}

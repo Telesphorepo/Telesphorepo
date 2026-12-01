@@ -160,14 +160,15 @@ type Service struct {
 	set   settings.Provider
 	repos *repos.Service
 
-	secret  []byte        // per-process HMAC key for the Basic verification cache
-	sem     chan struct{} // bounds concurrent argon2 work
-	cache   *verifyCache
-	limits  *limiterSet
-	dummyMu sync.Once
-	dummy   string // hash verified against when the user does not exist
-	touchMu sync.Mutex
-	touched map[int64]int64 // token id -> unix second of last last_used_at write
+	secret   []byte        // per-process HMAC key for the Basic verification cache
+	sem      chan struct{} // bounds concurrent argon2 work
+	cache    *verifyCache
+	limits   *limiterSet
+	throttle *throttleSet
+	dummyMu  sync.Once
+	dummy    string // hash verified against when the user does not exist
+	touchMu  sync.Mutex
+	touched  map[int64]int64 // token id -> unix second of last last_used_at write
 
 	flightMu sync.Mutex
 	flights  map[[32]byte]*flight // in-progress uncached password checks by cache key
@@ -325,12 +326,13 @@ func New(d *db.DB, set settings.Provider, rs *repos.Service) *Service {
 	rand.Read(secret)
 	return &Service{
 		db: d, rq: dbq.New(d.R), wq: dbq.New(d.W), set: set, repos: rs,
-		secret:  secret,
-		sem:     make(chan struct{}, 4),
-		cache:   newVerifyCache(),
-		limits:  newLimiterSet(),
-		touched: map[int64]int64{},
-		flights: map[[32]byte]*flight{},
-		tokens:  map[token.Prefix]Verifier{},
+		secret:   secret,
+		sem:      make(chan struct{}, 4),
+		cache:    newVerifyCache(),
+		limits:   newLimiterSet(),
+		throttle: &throttleSet{m: map[string]*throttleEntry{}},
+		touched:  map[int64]int64{},
+		flights:  map[[32]byte]*flight{},
+		tokens:   map[token.Prefix]Verifier{},
 	}
 }

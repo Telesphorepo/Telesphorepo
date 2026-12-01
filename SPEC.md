@@ -986,7 +986,11 @@ archives with their SHA-256 and the commands to install one by hand.
   with a password.
 - **CSRF.** `http.CrossOriginProtection` plus SameSite=Strict.
 - **Rate limit.** Failed attempts are limited per IP and per username: burst 10, then 1 every
-  6 s; over it, 429 with `Retry-After`. The client IP is resolved as in **Network rules**.
+  6 s; over it, 429 with `Retry-After`. The client IP is resolved as in **Network rules**. The
+  routes that store something for anyone who asks are throttled per IP however they end
+  (`auth.Service.Throttle`): the start of an SSO sign-in (burst 30, then 1 every 2 s; each keeps
+  a pending sign-in in memory) and the publish challenge (burst 60, then 1 per second; each
+  writes a nonce row).
 - **First start.** With no users, the server creates `admin` with a random password and prints it
   once to stderr, outside the JSON log stream.
 
@@ -2148,7 +2152,8 @@ changed master key) are dropped, and the server logs the repo ids.
   pipeline's issuer) dials through `httpx.OutboundDialer`, which refuses link-local and cloud
   metadata addresses after DNS, so neither a redirect nor a DNS answer reaches them.
 - A new proxy checks its remote once with the format's `ProxyProbe` (`force: true` skips it,
-  `proxy.Check`). A token realm that refuses the credentials fails the check.
+  `proxy.Check`). A token realm that refuses the credentials fails the check. The credentials of
+  an https remote never go to a plain-http token realm (`proxy.Answer`).
 - `format.Spec.Classify(repo, remote, path)` sorts a path into an `assets.Class`
   (`internal/assets`): `Changing` (checked again after `metadata_ttl`), `Remote` (the remote path;
   a leading `/` is from the root of the remote's host), `Files` (another base URL, for a registry

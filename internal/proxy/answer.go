@@ -80,16 +80,17 @@ func ParseChallenges(h http.Header) []Challenge {
 // long as the credentials). A Bearer challenge requests realm?service=&scope= with GET and the
 // credentials as HTTP Basic (when user is set), as the registry token protocol says, and returns
 // "Authorization: Bearer <token>". A Basic challenge returns the Basic header of the
-// credentials. cl sends the token request; nil is the proxy's client. The credentials go only to
-// the realm, never into an error or a log.
-func Answer(ctx context.Context, cl *http.Client, challenge http.Header, user, pass string) (http.Header, time.Duration, error) {
+// credentials. cl sends the token request; nil is the proxy's client. remote is the address the
+// challenge came from: the credentials of an https remote never go to a plain-http realm. The
+// credentials go only to the realm, never into an error or a log.
+func Answer(ctx context.Context, cl *http.Client, remote string, challenge http.Header, user, pass string) (http.Header, time.Duration, error) {
 	if cl == nil {
 		cl = client
 	}
 	cs := ParseChallenges(challenge)
 	for _, c := range cs {
 		if c.Scheme == "bearer" {
-			return bearer(ctx, cl, c, user, pass)
+			return bearer(ctx, cl, remote, c, user, pass)
 		}
 	}
 	for _, c := range cs {
@@ -106,10 +107,13 @@ func Answer(ctx context.Context, cl *http.Client, challenge http.Header, user, p
 }
 
 // bearer requests a token at the realm of c.
-func bearer(ctx context.Context, cl *http.Client, c Challenge, user, pass string) (http.Header, time.Duration, error) {
+func bearer(ctx context.Context, cl *http.Client, remote string, c Challenge, user, pass string) (http.Header, time.Duration, error) {
 	realm, err := url.Parse(c.Params["realm"])
 	if err != nil || (realm.Scheme != "http" && realm.Scheme != "https") || realm.Host == "" {
 		return nil, 0, errors.New("the remote's token realm is not an http or https address")
+	}
+	if user != "" && realm.Scheme == "http" && strings.HasPrefix(strings.ToLower(remote), "https:") {
+		return nil, 0, errors.New("the remote's token realm is plain http: the proxy sends the credentials of an https remote only over https")
 	}
 	q := realm.Query()
 	if s := c.Params["service"]; s != "" {

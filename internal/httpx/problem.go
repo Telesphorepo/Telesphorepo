@@ -3,10 +3,12 @@ package httpx
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ProblemPrefix starts the type of every problem that the server declares.
@@ -153,4 +155,11 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, d Doc) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(d.Status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// TooManyRequests answers 429 (the problem rate-limited) with a Retry-After of wait, at least one
+// second.
+func TooManyRequests(w http.ResponseWriter, r *http.Request, wait time.Duration, detail string) {
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+	Error(w, r, http.StatusTooManyRequests, detail)
 }
