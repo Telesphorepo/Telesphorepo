@@ -17,3 +17,8 @@
 # Build outputs (go build in the repo root on Windows)
 *.exe
 /telesphorepo-server
+
+# Local editor and agent config, and design drafts awaiting approval (AGENTS.md)
+/.mcp.json
+/.codex/
+/docs/superpowers/
