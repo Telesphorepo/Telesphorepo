@@ -8,8 +8,8 @@
     </LearnMore>
 -->
 <script lang="ts">
+  import { expand } from "$lib/motion.svelte";
   import type { Snippet } from "svelte";
-  import { slide } from "svelte/transition";
   import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
   import { cn } from "$lib/utils";
 
@@ -31,7 +31,6 @@
 
   const uid = $props.id();
   const panelId = $derived(controls ?? `${uid}-more`);
-  const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 </script>
 
 <button
@@ -45,7 +44,7 @@
   <ChevronDownIcon aria-hidden="true" class={cn("size-3.5 transition-transform", open && "rotate-180")} />
 </button>
 {#if !toggleOnly && open && children}
-  <div id={panelId} transition:slide={{ duration: reduce ? 0 : 160 }} class="mt-2 rounded-lg bg-panel px-4 py-3 text-body text-muted-foreground">
+  <div id={panelId} transition:expand class="mt-2 rounded-lg bg-panel px-4 py-3 text-body text-muted-foreground">
     {@render children()}
   </div>
 {/if}

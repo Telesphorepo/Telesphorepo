@@ -26,10 +26,10 @@ below). They are UI colors, not brand colors: the mark stays Gold, Gold Deep, Ca
 
 | Name | Light | Dark | Use |
 |---|---|---|---|
-| Canvas | `oklch(0.97 0.011 85)` `#F8F5ED`, Paper lightened | `oklch(0.185 0.035 273)` `#0E1122`, Carbon deepened | The page background (`--background`). |
+| Canvas | `oklch(0.984 0.004 95)` `#FAFAF7`, Paper lightened almost to white | `oklch(0.185 0.035 273)` `#0E1122`, Carbon deepened | The page background (`--background`). |
 | Ink | `oklch(0.17 0.02 272)` `#0C0F18`, Carbon darkened | `oklch(0.97 0.008 88)`, Paper | Text (`--foreground`). |
 | Ticket paper | `oklch(0.988 0.012 88)` | `oklch(0.25 0.042 273)` | The admission ticket of a CI pipeline (`--ticket-paper`). |
-| Ticket | `oklch(0.935 0.014 85)` / ink `oklch(0.3 0.025 272)` | `oklch(0.31 0.04 273)` / ink `oklch(0.92 0.015 88)` | A neutral TicketBadge (`--ticket`, `--ticket-foreground`). |
+| Ticket | `oklch(0.94 0.007 95)` / ink `oklch(0.3 0.025 272)` | `oklch(0.31 0.04 273)` / ink `oklch(0.92 0.015 88)` | A neutral TicketBadge (`--ticket`, `--ticket-foreground`). |
 | Ticket gold | `oklch(0.9 0.075 86)` / ink `oklch(0.32 0.065 70)` | `oklch(0.38 0.075 80)` / ink `oklch(0.95 0.06 88)` | A gold TicketBadge (`--ticket-gold`, `--ticket-gold-foreground`). |
 | Avatar hues | six at L 0.86, C 0.065: hues 83, 40, 150, 200, 260, 320 | six at L 0.46, C 0.1, same hues | People's avatars (`--avatar-1..6`), under `--avatar-ink` (Carbon `oklch(0.27 0.05 272)` in light, Paper `oklch(0.97 0.02 88)` in dark). |
 
@@ -202,10 +202,10 @@ square's color shows through them. The PNGs are rendered with sharp at 256, 512 
 
 ## Canvas colors
 
-The UI sits on a canvas made from the brand: in light, a quiet warm tint of Paper; in dark, a deep
+The UI sits on a canvas made from the brand: in light, a near-white with the faintest warmth of Paper; in dark, a deep
 navy from Carbon. A card (`--card`) is white in light and a lighter navy in dark, so it lifts off
 the canvas. Every quiet fill (hover, stripe, panel, muted, borders, inputs, scrollbars) takes the
-hue of its canvas: warm greys in light (hue 85), navy greys in dark (hue 273), so no cold grey
+hue of its canvas: barely warm greys in light (hue 95, chroma 0.007 or less), navy greys in dark (hue 273), so no cold grey
 sits on a warm page. Meta text (`--muted-foreground`, a warm grey in light and a blue grey in dark)
 keeps at least 4.5:1 on the canvas, the panel and the muted fill; the measured ratios are in
 `web/src/README.md` (Contrast).

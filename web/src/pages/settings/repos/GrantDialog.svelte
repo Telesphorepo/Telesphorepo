@@ -39,6 +39,7 @@
       onGive={(items) => api.grants.setGroups(groupsOf(items))} />
 -->
 <script lang="ts" module>
+  import { expand } from "$lib/motion.svelte";
   import type { PermId as Perm } from "$lib/api";
   export type GrantKind = "grant" | "plain" | "address";
   /**
@@ -536,7 +537,7 @@
               <Button variant="outline" size="xs" disabled={!chosen.length} onclick={applyAll}>Apply to all</Button>
             </div>
             {#if expanded === ""}
-              <div id="{id}-defaults" class="max-h-64 overflow-y-auto [scrollbar-gutter:stable] px-4 pb-3">
+              <div id="{id}-defaults" transition:expand class="max-h-64 overflow-y-auto [scrollbar-gutter:stable] px-4 pb-3">
                 <PermissionPicker
                   id="{id}-defaults-perms"
                   groups={pickerGroups("repo")}
@@ -648,7 +649,7 @@
                     <p class="px-3 pb-2 text-meta text-warning">Open it to pick a permission, or remove it.</p>
                   {/if}
                   {#if isOpen}
-                    <div id="{id}-card-{c.id}" class="border-t px-4 py-3">
+                    <div id="{id}-card-{c.id}" transition:expand class="border-t px-4 py-3">
                       <PermissionPicker
                         id="{id}-p-{c.id}"
                         groups={pickerGroups("repo")}

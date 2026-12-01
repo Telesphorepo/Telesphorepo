@@ -10,6 +10,7 @@
   open goes to the first one they can. Delete needs All repositories.
 -->
 <script lang="ts">
+  import Reveal from "$lib/components/Reveal.svelte";
   import { api, ApiError, type Repo } from "$lib/api";
   import { Resource } from "$lib/load.svelte";
   import { filesPath, href, navigate, repoSettingsPath, type PageProps } from "$lib/router.svelte";
@@ -128,6 +129,7 @@
   />
 
   {#key r.name}
+    <Reveal key={open?.id}>
     {#if !open}
       <EmptyState icon={CompassIcon} title="This page does not exist" description="Choose one of the tabs above." />
     {:else if open.id === "overview"}
@@ -143,6 +145,7 @@
         <mod.default repo={r} onChanged={repo.reload} />
       {/await}
     {/if}
+    </Reveal>
     <DeleteRepo repo={r} bind:open={deleteOpen} />
   {/key}
 {/if}

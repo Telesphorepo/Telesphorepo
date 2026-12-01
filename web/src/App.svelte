@@ -1,7 +1,9 @@
 <!--
   The shell: loads the user, the formats and the server's identity (name and logo), matches the hash route against the pages of the UI
   modules, checks access (auth.allows), and renders the page inside the app shell. Pages never check the route access themselves (a repository page
-  checks the caller's permissions on that repository).
+  checks the caller's permissions on that repository). The page shows whole (Reveal): hidden until
+  its code and its first data are there, at most 300 ms. Pointing at a link (or focusing it) loads
+  the code of the page it opens, so the click waits only for the data.
 -->
 <script lang="ts">
   import { ModeWatcher } from "mode-watcher";
@@ -9,12 +11,13 @@
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { auth } from "$lib/auth.svelte";
   import type { Component } from "svelte";
-  import { navigate, router, type PageProps } from "$lib/router.svelte";
+  import { match, navigate, router, type PageProps } from "$lib/router.svelte";
   import type { PageDef } from "./modules/types";
   import { formats } from "$lib/formats/registry.svelte";
   import { brand } from "$lib/brand.svelte";
   import { current } from "$lib/current.svelte";
-  import { setupPaths } from "./modules";
+  import { pages, setupPaths } from "./modules";
+  import Reveal from "$lib/components/Reveal.svelte";
   import AppShell from "$lib/layouts/AppShell.svelte";
   import UnsavedGuard from "$lib/layouts/UnsavedGuard.svelte";
   import Loading from "$lib/components/Loading.svelte";
@@ -73,7 +76,24 @@
     );
     return () => (live = false);
   });
+
+  // Load the code of the page a link opens while the pointer is on it, before the click.
+  const preloaded = new Set<PageDef>();
+  function preload(e: Event) {
+    const a = (e.target as Element | null)?.closest?.('a[href^="#/"]');
+    if (!a) return;
+    const r = match(pages, (a.getAttribute("href") ?? "").slice(1).split("?")[0])?.route;
+    if (!r || preloaded.has(r)) return;
+    preloaded.add(r);
+    r.page().catch(() => preloaded.delete(r));
+  }
+
+  // The page shows once its code is there (and its first data: see Reveal).
+  const pageReady = $derived(!!loadError || (!!loaded && !!matched && loaded.route === matched.route));
+  const revealKey = $derived(current.redirect ? "redirect" : (matched?.route ?? "none"));
 </script>
+
+<svelte:window onpointerover={preload} onfocusin={preload} />
 
 <ModeWatcher />
 <Toaster position="bottom-right" />
@@ -82,6 +102,7 @@
 <Tooltip.Provider delayDuration={400}>
   {#if auth.ready && brand.ready}
     <AppShell sidebar={matched && matched.route.layout !== "app" ? matched.route.layout : undefined}>
+      <Reveal key={revealKey} ready={!matched || forbidden || !!current.redirect || pageReady}>
       {#if current.redirect}
         <Loading rows={4} />
       {:else if !matched}
@@ -99,6 +120,7 @@
           <Loading rows={4} />
         {/if}
       {/if}
+      </Reveal>
     </AppShell>
   {/if}
 </Tooltip.Provider>

@@ -12,6 +12,6 @@
 <TabsPrimitive.Content
 	bind:ref
 	data-slot="tabs-content"
-	class={cn("text-sm flex-1 outline-none", className)}
+	class={cn("text-sm flex-1 outline-none animate-in fade-in-0 duration-200", className)}
 	{...restProps}
 />

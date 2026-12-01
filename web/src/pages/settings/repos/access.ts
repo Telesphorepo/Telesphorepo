@@ -1,5 +1,6 @@
-// The facts of a repository's access, as the Access tab reads and changes them. Every change of the
-// tab applies at once: the Public switch, the allowed networks, the people and the CI pipelines.
+// The facts of a repository's access, as the Access tab reads and changes them. The tab holds its
+// changes until its SaveBar saves them: the Public switch, the allowed networks, the people and the
+// CI pipelines.
 
 import type { AccessPipeline, IPRule, RepoAccess, Trust } from "$lib/api";
 

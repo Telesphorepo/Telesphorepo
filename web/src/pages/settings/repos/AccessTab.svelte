@@ -19,15 +19,18 @@
   only those; the holders of All repositories show by name. A card that finds nothing says so in
   one line. The changes keep working on the whole access: the switch, Add and every row's action.
 
-  Every change applies at once: the switch, an added or removed row, a label. The networks change
-  through one PUT at a time, each on the networks the last one left. A person's name opens their
-  permissions; removing a person or a CI pipeline asks first. Add lists the people who have access
-  too, with what they hold: picking one changes their permissions.
+  Every change waits for the SaveBar, as on every settings page: the switch, an added or removed
+  row, a person's permissions, a label. The cards show the access as it will be (an added row with
+  a New badge, a removed row gone); Discard puts back what is saved. Save asks first when the
+  changes take access away (a person, an address, a network list or a CI pipeline removed, or the
+  networks that Public removes), then sends the Public switch, the networks in one PUT, the people
+  in one request and each CI pipeline. A person's name opens their permissions. Add lists the
+  people who have access too, with what they will hold: picking one changes their permissions.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
   import { toast } from "svelte-sonner";
-  import { api, errorMessage, type AccessPerson, type AccessPipeline, type IPRule, type Page, type Repo, type RepoAccess, type Trust } from "$lib/api";
+  import { api, errorMessage, type AccessPerson, type AccessPipeline, type IPRule, type Page, type PermId, type Repo, type RepoAccess, type Trust } from "$lib/api";
   import { Resource, Searched, type TableSource } from "$lib/load.svelte";
   import { auth } from "$lib/auth.svelte";
   import { repoPermissions, repoPhrase } from "$lib/permissions";
@@ -48,8 +51,9 @@
   import ErrorState from "$lib/components/ErrorState.svelte";
   import Loading from "$lib/components/Loading.svelte";
   import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
+  import SaveBar from "$lib/components/SaveBar.svelte";
   import AccessPart from "./AccessPart.svelte";
-  import GrantDialog, { bySet, type GrantChoice, type GrantItem } from "./GrantDialog.svelte";
+  import GrantDialog, { sameSet, type GrantChoice, type GrantItem } from "./GrantDialog.svelte";
   import { pipelineFacts, pipelineOf, rulesOf, sameRule } from "./access";
   import UsersIcon from "@lucide/svelte/icons/users-round";
   import BanIcon from "@lucide/svelte/icons/ban";
@@ -99,25 +103,94 @@
     untrack(() => canPipelines) ? api.publish.trusts.list({ limit: 200 }) : Promise.resolve({ items: [], next: null }),
   );
 
-  const publicNow = $derived(access.data?.download.public ?? false);
-  const nets = $derived(access.data ? rulesOf(access.data) : []);
+  // --- what is saved ---
+  const savedPublic = $derived(access.data?.download.public ?? false);
+  const savedNets = $derived(access.data ? rulesOf(access.data) : []);
   const blocked = $derived(access.data?.publish.blocked ?? null);
-  const ciOnRepo = $derived((access.data?.publish.ci ?? []).map((c) => "ci:" + c.id));
-
-  // --- who ---
   const grantsOf = (a: RepoAccess | undefined) => (a?.people ?? []).filter((p) => p.via === "permission");
+  const holding = $derived(new Map(grantsOf(access.data).map((p) => [p.username, p.perms])));
+  const savedCI = $derived(access.data?.publish.ci ?? []);
+  const savedPerms = (u: string) => holding.get(u) ?? [];
+
+  // --- the edits: what the SaveBar saves ---
+  /** The Public switch as it will be; null: as saved. */
+  let pubEdit = $state<boolean | null>(null);
+  /** The allowed networks as they will be; null: as saved. */
+  let netsEdit = $state<IPRule[] | null>(null);
+  /** Each person whose permissions change: the set they will hold ([] removes their access). */
+  let peopleEdit = $state<Record<string, PermId[]>>({});
+  /** CI pipelines added to the repository, and those removed from it, by id. */
+  let ciAdd = $state<Record<number, AccessPipeline>>({});
+  let ciDrop = $state<Record<number, AccessPipeline>>({});
+
+  const publicNow = $derived(pubEdit ?? savedPublic);
+  const nets = $derived(netsEdit ?? savedNets);
+  const permsOf = (u: string) => peopleEdit[u] ?? savedPerms(u);
+  const ciNow = $derived([...savedCI.filter((c) => !ciDrop[c.id]), ...Object.values(ciAdd)]);
+  const ciOnRepo = $derived(ciNow.map((c) => "ci:" + c.id));
+
+  const has = (rs: IPRule[], r: IPRule) => rs.some((x) => sameRule(x, r));
+  const netsAdded = $derived(nets.filter((r) => !has(savedNets, r)));
+  const netsRemoved = $derived(savedNets.filter((r) => !has(nets, r)));
+  const netsRelabeled = $derived(nets.filter((r) => savedNets.some((x) => sameRule(x, r) && x.note !== r.note)));
+  const peopleChanged = $derived(Object.keys(peopleEdit).filter((u) => !sameSet(peopleEdit[u], savedPerms(u))));
+  const peopleRemoved = $derived(peopleChanged.filter((u) => !peopleEdit[u].length));
+  const ciAdded = $derived(Object.values(ciAdd).filter((c) => !savedCI.some((x) => x.id === c.id)));
+  const ciRemoved = $derived(savedCI.filter((c) => ciDrop[c.id]));
+  const goesPublic = $derived(publicNow && !savedPublic);
+  /** One per change: the switch, each network, each person, each CI pipeline. */
+  const editCount = $derived(
+    (publicNow !== savedPublic ? 1 : 0) +
+      (goesPublic ? 0 : netsAdded.length + netsRemoved.length + netsRelabeled.length) +
+      peopleChanged.length +
+      ciAdded.length +
+      ciRemoved.length,
+  );
+
+  function discard() {
+    pubEdit = null;
+    netsEdit = null;
+    peopleEdit = {};
+    ciAdd = {};
+    ciDrop = {};
+  }
+  /** Sets what a person will hold; the saved set drops the edit. */
+  function setPerms(u: string, perms: PermId[]) {
+    const next = { ...peopleEdit };
+    if (sameSet(perms, savedPerms(u))) delete next[u];
+    else next[u] = perms;
+    peopleEdit = next;
+  }
+
+  // --- who: the access as it will be, of the whole access or of the search ---
+  const q = $derived(found.query.toLowerCase());
+  const holds = (text: string) => !q || text.toLowerCase().includes(q);
   const admins = $derived((access.data?.download.people ?? []).filter((p) => p.via === "all_repos"));
-  // What the cards show: of the whole access, or of the search.
   const shownAdmins = $derived((shown?.download.people ?? []).filter((p) => p.via === "all_repos"));
-  const downloaders = $derived((shown?.download.people ?? []).filter((p) => p.via === "permission"));
-  const grants = $derived(grantsOf(shown));
-  const shownNets = $derived(shown ? rulesOf(shown) : []);
+  /** The people with a grant as they will be: the edits over the rows on screen, and the people added. */
+  const grants = $derived.by((): (AccessPerson & { fresh?: true })[] => {
+    const base = grantsOf(shown).map((p) => ({ ...p, perms: permsOf(p.username) }));
+    const added = Object.keys(peopleEdit)
+      .filter((u) => !holding.has(u) && peopleEdit[u].length && holds(u))
+      .map((u) => ({ username: u, perms: peopleEdit[u], via: "permission" as const, fresh: true as const }));
+    return [...base, ...added].filter((p) => p.perms.length);
+  });
+  const downloaders = $derived(grants.filter((p) => p.perms.includes("repo.download")));
+  const shownNets = $derived.by(() => {
+    if (!q) return nets;
+    // The search found these among the saved networks; the edits apply, and added ones that match join.
+    const hits = (shown ? rulesOf(shown) : []).filter((r) => has(nets, r)).map((r) => nets.find((x) => sameRule(x, r))!);
+    return [...hits, ...netsAdded.filter((r) => holds(r.value) || holds(r.note) || holds(listTitle(r.value)))];
+  });
+  const shownCI = $derived([
+    ...(shown?.publish.ci ?? []).filter((c) => !ciDrop[c.id]),
+    ...Object.values(ciAdd).filter((c) => holds(c.rule)),
+  ]);
   // The search shows once the cards hold more than ten rows, and stays while a search runs.
   const searchable = $derived(
     (access.data ? access.data.people.length + access.data.publish.ci.length + nets.length > 10 : false) || !!found.text.trim() || !!found.query,
   );
   const canPublish = (p: AccessPerson) => p.perms.includes("repo.publish");
-  const peopleCount = (n: number) => plural(n, "person", "people");
   const adminCount = (n: number) => plural(n, "administrator", "administrators");
   let adminsOpen = $state(false);
 
@@ -130,6 +203,8 @@
     person?: AccessPerson;
     link?: string;
     off?: boolean;
+    /** Added, not saved yet. */
+    fresh?: boolean;
     admins?: true;
     remove?: () => void;
   };
@@ -140,12 +215,13 @@
     loading: false,
     error: "",
   });
-  const personRow = (p: AccessPerson, kind: string, removable: boolean): Row => ({
+  const personRow = (p: AccessPerson & { fresh?: true }, kind: string, removable: boolean): Row => ({
     key: "person:" + p.username,
     title: p.username,
     kind,
     person: p,
-    remove: removable && canAccess ? () => askRemove([p.username]) : undefined,
+    fresh: p.fresh,
+    remove: removable && canAccess ? () => setPerms(p.username, []) : undefined,
   });
   const adminsRow = (): Row => ({ key: "admins", title: adminCount(admins.length), kind: "All repositories", admins: true });
   const adminRow = (p: AccessPerson): Row => ({ key: "admin:" + p.username, title: p.username, kind: "All repositories" });
@@ -165,6 +241,7 @@
           title: listTitle(r.value),
           kind: "network list",
           rule: r,
+          fresh: !has(savedNets, r),
           link: auth.can("network.manage") ? href(`/settings/networks/list/${encodeURIComponent(r.value)}`) : undefined,
           remove: canSettings ? () => removeRule(r) : undefined,
         }),
@@ -176,139 +253,123 @@
     ...grants.filter(canPublish).map((p) => personRow(p, "Person", true)),
     ...(blocked
       ? []
-      : (shown?.publish.ci ?? []).map(
+      : shownCI.map(
           (c): Row => ({
             key: "ci:" + c.id,
             title: c.rule,
             kind: "CI pipeline",
             off: c.disabled,
+            fresh: !savedCI.some((x) => x.id === c.id),
             link: canPipelines ? href(`/settings/ci-pipelines/${c.id}`) : undefined,
-            remove: canPipelines ? () => ((ciRemoving = c), (ciRemoveOpen = true)) : undefined,
+            remove: canPipelines ? () => removeCI(c) : undefined,
           }),
         )),
     ...adminRows(),
     ...(adminsOpen && !found.query ? admins.map(adminRow) : []),
   ]);
 
-  // --- the allowed networks: one PUT at a time ---
-  let queue: Promise<unknown> = Promise.resolve();
-  /** Puts what `next` makes of the networks the last change left; null changes nothing. */
-  function putNets(next: (cur: IPRule[]) => IPRule[] | null): Promise<void> {
-    const run = queue.then(async () => {
-      const rules = next(nets);
-      if (!rules) return;
-      try {
-        await api.repos.ipRules.set(repo.name, { read: rules });
-      } finally {
-        await reload();
-      }
-    });
-    queue = run.catch(() => {});
-    return run;
-  }
+  // --- the allowed networks ---
   function removeRule(r: IPRule) {
-    putNets((cur) => cur.filter((x) => !sameRule(x, r))).catch((e) =>
-      toast.error(`${r.kind === "list" ? listTitle(r.value) : r.value} was not removed: ${errorMessage(e)}`),
-    );
+    netsEdit = nets.filter((x) => !sameRule(x, r));
   }
   function relabel(r: IPRule, input: HTMLInputElement) {
     const note = input.value.trim();
-    if (note === r.note) return;
-    putNets((cur) => cur.map((x) => (sameRule(x, r) ? { ...x, note } : x))).catch((e) => {
-      input.value = r.note;
-      toast.error(`The label of ${r.value} did not save: ${errorMessage(e)}`);
-    });
+    if (note !== r.note) netsEdit = nets.map((x) => (sameRule(x, r) ? { ...x, note } : x));
+  }
+  function addRules(rules: IPRule[]) {
+    const fresh: IPRule[] = [];
+    for (const r of rules) if (!has([...nets, ...fresh], r)) fresh.push(r);
+    if (fresh.length) netsEdit = [...nets, ...fresh];
   }
 
   // --- Public ---
-  let switching = $state<boolean | null>(null);
-  let publicOpen = $state(false);
-  const cidrCount = $derived(nets.filter((r) => r.kind === "cidr").length);
-  const listCount = $derived(nets.filter((r) => r.kind === "list").length);
+  const cidrCount = $derived(savedNets.filter((r) => r.kind === "cidr").length);
+  const listCount = $derived(savedNets.filter((r) => r.kind === "list").length);
   const removedNets = $derived(
     [cidrCount ? plural(cidrCount, "address", "addresses") : "", listCount ? plural(listCount, "network list", "network lists") : ""].filter(Boolean).join(" and "),
   );
-  async function setPublic(v: boolean) {
-    if (v && nets.length) {
-      publicOpen = true;
-      return;
-    }
-    switching = v;
-    try {
-      await api.repos.setPublic([repo.name], v);
-      await reload();
-      onChanged();
-    } catch (e) {
-      toast.error(`${repo.name} did not turn ${v ? "public" : "private"}: ${errorMessage(e)}`);
-    } finally {
-      switching = null;
-    }
-  }
-  async function makePublic() {
-    await putNets(() => []);
-    await api.repos.setPublic([repo.name], true);
-    await reload();
-    onChanged();
+  function setPublic(v: boolean) {
+    pubEdit = v === savedPublic ? null : v;
   }
 
   // --- people ---
-  async function afterPeopleChange(names: string[]) {
-    await reload();
-    // A change of your own permissions changes what the Settings show you.
-    if (auth.user && names.includes(auth.user.username)) await auth.load();
-    onChanged();
-  }
-
-  let removing = $state<string[]>([]);
-  let removeOpen = $state(false);
-  function askRemove(names: Iterable<string>) {
-    removing = [...names].sort((a, b) => a.localeCompare(b));
-    removeOpen = true;
-  }
-  async function removeAccess() {
-    const names = removing;
-    await api.grants.set(names, [repo.name], []);
-    toast.success(`Removed the access of ${peopleCount(names.length)} to ${repo.name}.`);
-    await afterPeopleChange(names);
-  }
-
   let editing = $state<AccessPerson | null>(null);
   let editOpen = $state(false);
-  const edit = (p: AccessPerson) => ((editing = p), (editOpen = true));
-  async function change(items: GrantItem[]) {
-    const names = items.map((i) => i.id);
-    const perms = items[0]?.perms ?? [];
-    await api.grants.set(names, [repo.name], perms);
-    toast.success(perms.length ? `Changed the permissions of ${names[0]} on ${repo.name}.` : `Removed the access of ${names[0]} to ${repo.name}.`);
-    await afterPeopleChange(names);
+  const edit = (p: AccessPerson) => ((editing = { ...p, perms: permsOf(p.username) }), (editOpen = true));
+  function change(items: GrantItem[]) {
+    for (const i of items) setPerms(i.id, i.perms);
+  }
+  /** Gives each chosen person their permissions, or changes those of one who had a grant. */
+  function give(items: GrantItem[]) {
+    for (const i of items) if (i.kind === "grant") setPerms(i.id, i.perms);
   }
 
-  /** Gives each chosen person their permissions, or changes those of one who had a grant, in one request. */
-  async function give(items: GrantItem[]) {
-    const people = items.filter((i) => i.kind === "grant");
-    if (!people.length) return;
-    const groups = bySet(people);
-    await api.grants.setGroups(groups.map((g) => ({ users: g.ids, repos: [repo.name], perms: g.perms })));
-    toast.success(gaveText(people));
+  // --- CI pipelines ---
+  function removeCI(c: AccessPipeline) {
+    if (ciAdd[c.id]) {
+      const rest = { ...ciAdd };
+      delete rest[c.id];
+      ciAdd = rest;
+    } else ciDrop = { ...ciDrop, [c.id]: c };
   }
-  /** "Gave alice access to maven: Download.", "Changed the permissions of bob on maven: Download, publish.", or both in one sentence. */
-  function gaveText(people: GrantItem[]): string {
-    const fresh = people.filter((p) => !p.had);
-    const changed = people.filter((p) => p.had);
-    const who = (xs: GrantItem[]) => (xs.length === 1 ? xs[0].id : peopleCount(xs.length));
-    const set = (xs: GrantItem[]) => {
-      const sets = bySet(xs);
-      return sets.length === 1 ? `: ${repoPhrase(sets[0].perms)}` : "";
-    };
-    if (!changed.length) return `Gave ${who(fresh)} access to ${repo.name}${set(fresh)}.`;
-    if (!fresh.length) return `Changed the permissions of ${who(changed)} on ${repo.name}${set(changed)}.`;
-    return `Gave ${who(fresh)} access to ${repo.name} and changed the permissions of ${who(changed)}.`;
+
+  // --- Save ---
+  let confirmOpen = $state(false);
+  const netName = (r: IPRule) => (r.kind === "list" ? listTitle(r.value) : r.value);
+  /** What the changes take away, one line each, for the question before Save; none: no question. */
+  const losses = $derived([
+    ...(goesPublic && savedNets.length ? [`Removes ${removedNets}`, `Anyone can download every file of ${repo.name} without signing in`] : []),
+    ...(!publicNow && netsRemoved.length ? [`${someNames(netsRemoved.map(netName))} can no longer download without signing in`] : []),
+    ...(peopleRemoved.length
+      ? [
+          `${someNames(peopleRemoved)} ${peopleRemoved.length === 1 ? "loses" : "lose"} every permission on ${repo.name}${publicNow ? ", but can still download, because it is public" : ""}; their read tokens lose this access too`,
+        ]
+      : []),
+    ...ciRemoved.map((c) => `The CI pipeline ${c.rule} can no longer publish to ${repo.name}; its open publish tokens end`),
+  ]);
+  function save() {
+    if (losses.length) confirmOpen = true;
+    else return apply();
+  }
+  async function apply() {
+    const names = peopleChanged;
+    try {
+      if (publicNow !== savedPublic) {
+        // Public removes the networks first; private takes the networks after.
+        if (publicNow && savedNets.length) await api.repos.ipRules.set(repo.name, { read: [] });
+        await api.repos.setPublic([repo.name], publicNow);
+      }
+      if (!publicNow && (netsAdded.length || netsRemoved.length || netsRelabeled.length)) await api.repos.ipRules.set(repo.name, { read: nets });
+      const gone = names.filter((u) => !peopleEdit[u].length);
+      const sets = new Map<string, { users: string[]; repos: string[]; perms: PermId[] }>();
+      for (const u of names.filter((u) => peopleEdit[u].length)) {
+        const perms = [...peopleEdit[u]].sort();
+        const k = perms.join(",");
+        const g = sets.get(k);
+        if (g) g.users.push(u);
+        else sets.set(k, { users: [u], repos: [repo.name], perms });
+      }
+      if (sets.size) await api.grants.setGroups([...sets.values()]);
+      if (gone.length) await api.grants.set(gone, [repo.name], []);
+      for (const c of [...ciAdded, ...ciRemoved]) {
+        const t = await api.publish.trusts.get(c.id);
+        const repos = ciAdd[c.id] ? [...new Set([...t.repos, repo.name])] : t.repos.filter((r) => r !== repo.name);
+        await api.publish.trusts.update(c.id, { repos });
+      }
+      discard();
+      toast.success(`Saved the access of ${repo.name}.`);
+    } finally {
+      // What was sent shows whatever failed; the edits left stay over what is saved.
+      await Promise.all([reload(), trusts.reload()]);
+      // A change of your own permissions changes what the Settings show you.
+      if (auth.user && names.includes(auth.user.username)) await auth.load();
+      onChanged();
+    }
   }
 
   // --- Add: the grant dialog ---
   // Search lists the people who have access too: a grant with what it holds (picking it changes
   // it), and the holders of All repositories, who cannot be picked. From the whole access.
-  const holding = $derived(new Map(grantsOf(access.data).map((p) => [p.username, p.perms])));
   const adminNames = $derived(new Set(admins.map((p) => p.username)));
   async function findPeople(q: string, after?: string): Promise<Page<GrantChoice>> {
     if (!canAccess) return { items: [], next: null };
@@ -318,7 +379,7 @@
       items: page.items.map((p) => ({
         id: p.username,
         label: p.username,
-        has: holding.get(p.username),
+        has: permsOf(p.username).length ? permsOf(p.username) : undefined,
         fixed: adminNames.has(p.username) ? "All repositories" : undefined,
       })),
     };
@@ -341,7 +402,7 @@
     return [...new Set([me, ...others].map((w) => w?.cidr ?? "").filter(Boolean))];
   }
   async function addDownload(items: GrantItem[]) {
-    // The server masks each address, so a duplicate shows here, not as a refused PUT.
+    // The server masks each address, so a duplicate shows here, not when it saves.
     const typed = await Promise.all(
       items
         .filter((i) => i.kind === "address")
@@ -351,18 +412,11 @@
           return { kind: "cidr", value: p.ranges[0], note: i.note ?? "" };
         }),
     );
-    const rules: IPRule[] = [
+    addRules([
       ...typed,
       ...items.filter((i) => i.kind === "plain" && i.id.startsWith("list:")).map((i): IPRule => ({ kind: "list", value: i.id.slice(5), note: "" })),
-    ];
-    if (rules.length)
-      await putNets((cur) => {
-        const fresh: IPRule[] = [];
-        for (const r of rules) if (![...cur, ...fresh].some((x) => sameRule(x, r))) fresh.push(r);
-        return fresh.length ? [...cur, ...fresh] : null;
-      });
-    await give(items);
-    await afterPeopleChange(items.filter((i) => i.kind === "grant").map((i) => i.id));
+    ]);
+    give(items);
   }
 
   let publishOpen = $state(false);
@@ -377,24 +431,14 @@
     return { next: people.next, items: [...head, ...people.items] };
   }
   async function addPublish(items: GrantItem[]) {
-    for (const i of items.filter((i) => i.kind === "plain" && i.id.startsWith("ci:"))) {
-      const tid = Number(i.id.slice(3));
-      const t = await api.publish.trusts.get(tid);
-      await api.publish.trusts.update(tid, { repos: [...new Set([...t.repos, repo.name])] });
-    }
-    await give(items);
-    await trusts.reload();
-    await afterPeopleChange(items.filter((i) => i.kind === "grant").map((i) => i.id));
-  }
-
-  // --- remove a CI pipeline ---
-  let ciRemoving = $state<AccessPipeline | null>(null);
-  let ciRemoveOpen = $state(false);
-  async function removeCI() {
-    if (!ciRemoving) return;
-    const t = await api.publish.trusts.get(ciRemoving.id);
-    await api.publish.trusts.update(ciRemoving.id, { repos: t.repos.filter((r) => r !== repo.name) });
-    await Promise.all([reload(), trusts.reload()]);
+    const ci = items.filter((i) => i.kind === "plain" && i.id.startsWith("ci:")).map((i) => Number(i.id.slice(3)));
+    // A pipeline removed and added again is back as saved; a new one is read for its row.
+    const fresh = await Promise.all(ci.filter((id) => !ciDrop[id]).map((id) => api.publish.trusts.get(id).then(pipelineOf)));
+    const drop = { ...ciDrop };
+    for (const id of ci) delete drop[id];
+    ciDrop = drop;
+    ciAdd = { ...ciAdd, ...Object.fromEntries(fresh.map((p) => [p.id, p])) };
+    give(items);
   }
 
   const addLabel = (n: number) => (n ? `Add ${plural(n, "item", "items")}` : "Add");
@@ -419,7 +463,7 @@
         {r.title}
       {/if}
     {/snippet}
-    {#snippet badges(r)}{#if r.off}<StatusBadge>Off</StatusBadge>{/if}{/snippet}
+    {#snippet badges(r)}{#if r.fresh}<StatusBadge tone="success">New</StatusBadge>{/if}{#if r.off}<StatusBadge>Off</StatusBadge>{/if}{/snippet}
     {#snippet trailing(r)}
       <span class="text-meta text-muted-foreground">{r.kind}</span>
       {#if r.admins && rows === publishRows}
@@ -476,7 +520,7 @@
         {#if canSettings}
           <div class="flex h-8 items-center gap-3">
             <Label for="{id}-public" class="text-body">Public</Label>
-            <Switch id="{id}-public" disabled={switching !== null} bind:checked={() => switching ?? publicNow, (v) => setPublic(v)} />
+            <Switch id="{id}-public" bind:checked={() => publicNow, (v) => setPublic(v)} />
           </div>
         {:else if publicNow}
           <StatusBadge>Public</StatusBadge>
@@ -547,34 +591,15 @@
 {/if}
 
 <ConfirmDialog
-  bind:open={publicOpen}
-  title="Make {repo.name} public?"
-  confirmLabel="Make public"
-  changes={[`Removes ${removedNets}`, `Anyone can download every file of ${repo.name} without signing in`]}
-  onConfirm={makePublic}
+  bind:open={confirmOpen}
+  title="Save the access of {repo.name}?"
+  confirmLabel="Save"
+  destructive
+  changes={losses}
+  onConfirm={apply}
 />
 
-<ConfirmDialog
-  bind:open={removeOpen}
-  title="Remove the access of {removing.length === 1 ? removing[0] : peopleCount(removing.length)} to {repo.name}?"
-  description={removing.length === 1 ? undefined : `${someNames(removing)}.`}
-  confirmLabel="Remove access of {removing.length === 1 ? removing[0] : peopleCount(removing.length)}"
-  destructive
-  changes={[
-    `${removing.length === 1 ? "This person loses" : "These people lose"} every permission on ${repo.name}${publicNow ? ", but can still download, because it is public" : ""}`,
-    "Their read tokens lose this access too",
-  ]}
-  onConfirm={removeAccess}
-/>
-
-<ConfirmDialog
-  bind:open={ciRemoveOpen}
-  title="Remove {ciRemoving?.rule ?? ''} from {repo.name}?"
-  confirmLabel="Remove CI pipeline"
-  destructive
-  changes={[`The CI pipeline can no longer publish to ${repo.name}; its open publish tokens end`]}
-  onConfirm={removeCI}
-/>
+<SaveBar count={editCount} onDiscard={discard} onSave={save} />
 
 <GrantDialog
   bind:open={downloadOpen}
@@ -614,6 +639,6 @@
   targets={editing ? [editing.username] : []}
   start={editing?.perms ?? []}
   {held}
-  submitLabel={(_, perms) => (perms.length ? "Save permissions" : "Remove access")}
+  submitLabel={(_, perms) => (perms.length ? "Change permissions" : "Remove access")}
   onGive={change}
 />

@@ -4,7 +4,8 @@
   see a card there; then the groups Repositories, People and CI, Server. Your account: its one
   group. The groups and pages come from the UI modules (web/src/modules), a heading per group, an
   icon on every item. Groups are separated by space, never by a line, so no line in the sidebar
-  nearly meets a line in the content. The open page (or a page below it) fills its whole item.
+  nearly meets a line in the content. The open page (or a page below it) fills its whole item, and
+  the fill slides to the next open item (slidingFill).
   Each item shows only to a person who may open its page, and a group without items is hidden; a
   setup-only session sees only the pages it may open.
 -->
@@ -13,6 +14,7 @@
   import type { SidebarArea } from "../../modules/types";
   import { href, isActive, router } from "$lib/router.svelte";
   import { cn } from "$lib/utils";
+  import { slidingFill } from "$lib/fill";
   import { canOpen, navPlace, visibleNav } from "../../modules";
   import LayoutGridIcon from "@lucide/svelte/icons/layout-grid";
 
@@ -40,7 +42,7 @@
   </a>
 {/snippet}
 
-<nav aria-label={area === "account" ? "Your account" : "Settings"} class="flex flex-col gap-6">
+<nav aria-label={area === "account" ? "Your account" : "Settings"} use:slidingFill class="relative flex flex-col gap-6">
   {#if overview}{@render item("/settings/overview", "All settings", LayoutGridIcon)}{/if}
   {#each groups as g, gi (g.id)}
     <section aria-labelledby="{area}-nav-{gi}">

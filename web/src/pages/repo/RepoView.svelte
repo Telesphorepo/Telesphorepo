@@ -19,6 +19,7 @@
   A rehearsal repository says after its name which repository it rehearses.
 -->
 <script lang="ts">
+  import Reveal from "$lib/components/Reveal.svelte";
   import { api, ApiError, type Repo } from "$lib/api";
   import { auth } from "$lib/auth.svelte";
   import { waitForDeletes } from "$lib/deletes";
@@ -285,6 +286,7 @@
       onConfirm={clearOperation} />
   {/if}
 
+  <Reveal key={view.kind}>
   {#if view.kind === "files"}
     <FilesTab repo={r} path={view.path} {query} {base} canWrite={canDelete} {canUpload} />
   {:else if view.kind === "use"}
@@ -296,4 +298,5 @@
   {:else}
     <PublishTab repo={r} {usage} {canUpload} {query} />
   {/if}
+  </Reveal>
 {/if}

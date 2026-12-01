@@ -21,13 +21,13 @@
   line, with the id `{for}-count`.
 -->
 <script lang="ts" module>
+  import { expand } from "$lib/motion.svelte";
   /** "full" (the default): the whole cell. "auto": a control that sizes itself. */
   export type ControlWidth = "full" | "auto";
 </script>
 
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { slide } from "svelte/transition";
   import { Label } from "$lib/components/ui/label";
   import ErrorState from "./ErrorState.svelte";
   import LearnMore from "./LearnMore.svelte";
@@ -75,7 +75,6 @@
   const uid = $props.id();
   const counted = $derived(max !== undefined);
   let open = $state(false);
-  const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 </script>
 
 <div class={cn("flex min-w-0 flex-col gap-2", full && "sm:col-span-2")}>
@@ -102,7 +101,7 @@
   {/if}
   {#if error}<ErrorState inline {error} />{/if}
   {#if more && open}
-    <div id="{uid}-more" transition:slide={{ duration: reduce ? 0 : 160 }} class="rounded-lg bg-panel px-4 py-3 text-body text-muted-foreground">
+    <div id="{uid}-more" transition:expand class="rounded-lg bg-panel px-4 py-3 text-body text-muted-foreground">
       {@render more()}
     </div>
   {/if}

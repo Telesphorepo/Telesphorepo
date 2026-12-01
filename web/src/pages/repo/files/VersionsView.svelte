@@ -81,7 +81,7 @@
 {#snippet kindBadges(v: Version)}
   <!-- On a phone the version name keeps its room: "Latest" alone, and no Snapshot badge (the name says it). -->
   {#if v.version === latest}
-    <StatusBadge tone="success" title="The newest release">Latest<span class="max-sm:hidden">&nbsp;release</span></StatusBadge>
+    <StatusBadge tone="success" title="The newest release"><span>Latest<span class="max-sm:hidden">{" "}release</span></span></StatusBadge>
   {:else if v.kind === "snapshot"}
     <span class="max-sm:hidden"><StatusBadge title="A snapshot changes with each build">Snapshot</StatusBadge></span>
   {/if}

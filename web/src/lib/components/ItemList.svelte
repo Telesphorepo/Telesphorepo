@@ -10,8 +10,8 @@
   and the text stays on the title's edge.
 
   The props mirror DataTable's, so a page swaps one for the other: `source` (a Keyset, or
-  listOf(resource)), `key`, `caption`, `href`, `selected`, `empty`. Loading shows nothing for
-  300 ms, then Loading in the space of four rows; a reload keeps the current rows. An error with
+  listOf(resource)), `key`, `caption`, `href`, `selected`, `empty`. Loading shows four rows
+  in the shape of the list's rows, with a skeleton after 200 ms; a reload keeps the current rows. An error with
   no rows shows with Try again; an empty list is never drawn: `empty` (a CompactEmpty) shows in its
   place. A Keyset gets "Load more". With `href`, a click anywhere on a row opens it and the title
   is the link for the keyboard; controls inside the row keep their own click.
@@ -35,7 +35,8 @@
 -->
 <script lang="ts" generics="T, K extends string | number">
   import type { Snippet } from "svelte";
-  import Loading from "./Loading.svelte";
+  import Skeleton from "./Skeleton.svelte";
+  import { Delayed, SKELETON_DELAY, skeletonWidths } from "$lib/delay.svelte";
   import PickBar from "./PickBar.svelte";
   import PickBox from "./PickBox.svelte";
   import SourceError from "./SourceError.svelte";
@@ -112,6 +113,8 @@
     set: (v) => (picked = v),
   });
   const rowPicks = $derived(pick.on && pickOnRow && !href && !pickOff);
+
+  const skeleton = new Delayed(SKELETON_DELAY);
 </script>
 
 <svelte:window onpointerdown={pick.onpointerdown} onmousedown={pick.onmousedown} onkeydown={pick.onkeydown} />
@@ -132,7 +135,21 @@
     </div>
   {/if}
   {#if source.loading && source.items.length === 0}
-    <Loading rows={4} />
+    <!-- The skeleton: rows of the list's shape, the leading icon, the title and the meta line. -->
+    <div role="status">
+      <span class="sr-only">Loading</span>
+      {#each { length: 4 }, i (i)}
+        <div aria-hidden="true" class="relative flex min-h-row items-center gap-3 py-3 pr-3 pl-3 before:absolute before:inset-x-3 before:top-0 before:h-px before:bg-border first:before:hidden">
+          {#if skeleton.on}
+            {#if leading}<Skeleton class="size-5 shrink-0 rounded-md animate-in fade-in duration-300" />{/if}
+            <div class="flex min-w-0 flex-1 flex-col gap-2 animate-in fade-in duration-300">
+              <Skeleton width="{[12, 9, 14, 10][i % 4]}rem" />
+              {#if meta}<Skeleton class="h-2.5" width="min({skeletonWidths[(i + 3) % skeletonWidths.length]}, {[18, 14, 21, 16][i % 4]}rem)" />{/if}
+            </div>
+          {/if}
+        </div>
+      {/each}
+    </div>
   {:else if source.error && source.items.length === 0}
     <div class="py-4"><SourceError {source} /></div>
   {:else}
@@ -151,7 +168,7 @@
           data-fills={to || rowPicks ? "" : undefined}
           aria-current={on ? "true" : undefined}
           class={cn(
-            "relative flex min-h-row items-center gap-3 rounded-lg py-3 pr-3 before:absolute before:inset-x-3 before:top-0 before:h-px before:bg-border first:before:hidden",
+            "relative flex min-h-row items-center gap-3 rounded-lg py-3 pr-3 transition-colors duration-100 before:absolute before:inset-x-3 before:top-0 before:h-px before:bg-border first:before:hidden",
             pick.on ? "pl-0" : "pl-3",
             (to || rowPicks) && "hover:bg-hover",
             (to || (rowPicks && pick.can(item))) && "cursor-pointer",

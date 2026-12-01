@@ -9,6 +9,7 @@
   same area; opening a ticket shows its files in the List view.
 -->
 <script lang="ts">
+  import { expand } from "$lib/motion.svelte";
   import { untrack } from "svelte";
   import type { Repo } from "$lib/api";
   import { Keyset, Resource, type TableSource } from "$lib/load.svelte";
@@ -221,7 +222,7 @@
       {/if}
     </div>
     {#if earlier}
-      <div class="mb-8">
+      <div class="mb-8" transition:expand>
         <ItemList source={others} caption="Builds of {version.version}" key={(b) => b.id} href={buildHref} selected={(b) => b.id === shown?.id}>
           {#snippet leading()}<PackageIcon class="size-5" />{/snippet}
           {#snippet title(b)}{buildLabel(b.id, b.label)}{/snippet}

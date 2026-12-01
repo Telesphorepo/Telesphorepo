@@ -7,7 +7,8 @@
   sheet). The address notice (AddressNotice) sits at the top of the container. The container names
   its layout (data-layout="browse" or "settings", the second for both sidebars), which sets the
   row height and the space between blocks (app.css): Browse pages are airier than Settings pages.
-  Under the container, on every page, one quiet line: "Powered by Telesphorepo".
+  Under the container, on every page, a rule across the whole window, as under the top bar, and under it one quiet line:
+  "Powered by Telesphorepo · Docs", the second a link to the documentation in a new tab.
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
@@ -21,6 +22,8 @@
   import { auth } from "$lib/auth.svelte";
   import { router } from "$lib/router.svelte";
   import { productName } from "$lib/brand.svelte";
+
+  const docsURL = "https://docs.telesphorepo.com/";
 
   let { sidebar, children }: { sidebar?: SidebarArea; children: Snippet } = $props();
 
@@ -65,5 +68,11 @@
       <main id="main">{@render children()}</main>
     {/if}
   </div>
-  <footer class="mx-auto w-full max-w-page px-4 pb-4 text-center text-meta text-muted-foreground sm:px-6">Powered by {productName}</footer>
+  <footer class="border-t text-meta text-muted-foreground">
+    <div class="mx-auto flex w-full max-w-page items-center gap-2 px-4 py-5 sm:px-6">
+      <span>Powered by {productName}</span>
+      <span aria-hidden="true">·</span>
+      <a href={docsURL} target="_blank" rel="noopener noreferrer" class="rounded-sm underline-offset-4 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">Docs</a>
+    </div>
+  </footer>
 </div>

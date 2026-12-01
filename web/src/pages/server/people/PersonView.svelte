@@ -10,10 +10,13 @@
   name holds what is typed (GET /api/users/{name}/access?q=, 250 ms after the last key). Give
   access opens the grant dialog: the repositories the caller manages access of on the left, each
   that the person has a grant on with what they hold there (GET /api/users/{name}/access?name=),
-  the ones it gives or changes on the right, each with its own permissions, saved in one request;
-  Change edits one repository and Remove takes its access after a confirm; picked rows get one
-  set of permissions, or lose their access after a confirm. Each change of repository permissions
-  applies at once.
+  the ones it gives or changes on the right, each with its own permissions; Change edits one
+  repository and Remove takes its access; picked rows get one set of permissions, or lose their
+  access. Every change of permissions, of the server or of a repository, waits for the one
+  SaveBar: the list shows the access as it will be (a repository given marked New, one removed
+  gone), and Save asks first, listing what changes, when the server permissions change or a
+  repository's access goes. The account actions (Reset password, Disable, Enable) act at once,
+  each behind its own question.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -44,7 +47,7 @@
   import ShortFormDialog from "$lib/components/ShortFormDialog.svelte";
   import SaveBar from "$lib/components/SaveBar.svelte";
   import ServerPermissionPicker from "$lib/components/ServerPermissionPicker.svelte";
-  import GrantDialog, { bySet, type GrantChoice, type GrantItem } from "../../settings/repos/GrantDialog.svelte";
+  import GrantDialog, { sameSet, type GrantChoice, type GrantItem } from "../../settings/repos/GrantDialog.svelte";
   import PlusIcon from "@lucide/svelte/icons/plus";
   import LockIcon from "@lucide/svelte/icons/lock";
   import DatabaseIcon from "@lucide/svelte/icons/database";
@@ -95,14 +98,6 @@
     if (to === "member") return [`${person} loses every server permission and becomes a member`];
     return [...added.map((p) => `${person} gets ${labelOf(p)}`), ...removed.map((p) => `${person} loses ${labelOf(p)}`)];
   });
-  let serverConfirm = $state(false);
-  async function saveServer() {
-    const next = await api.users.setPermissions(person, serverValue);
-    user.data = next;
-    toast.success(`Saved the server permissions of ${person}`);
-    if (self) await auth.load();
-    await Promise.all([reloadAccess(), admins.reload()]);
-  }
 
   // --- repositories ---
   // Every repository of the person; the search asks for the names that hold the typed text and
@@ -114,10 +109,34 @@
   const overview = new Resource(() => api.overview());
 
   // Only the grants are rows; the public repositories without one are counted in one line under them.
-  type Row = { repo: string; format: string; public: boolean; perms: PermId[] };
+  type Row = { repo: string; format: string; public: boolean; perms: PermId[]; fresh?: boolean };
   const grantsOf = (items: readonly UserRepoAccess[]) =>
     items.filter((r) => r.via === "permission").map((r): Row => ({ repo: r.repo, format: r.format, public: r.public, perms: r.perms ?? [] }));
-  const rows = $derived(grantsOf(found.items));
+
+  // --- the edits of repository access: what the SaveBar saves ---
+  /** Each repository whose permissions change: the set the person will hold ([] removes the access), what they hold now, and its row. */
+  type RepoEdit = { perms: PermId[]; had: PermId[]; format: string; public: boolean };
+  let repoEdit = $state<Record<string, RepoEdit>>({});
+  const repoChanged = $derived(Object.keys(repoEdit).filter((r) => !sameSet(repoEdit[r].perms, repoEdit[r].had)));
+  const repoGone = $derived(repoChanged.filter((r) => !repoEdit[r].perms.length));
+  function stage(repo: string, perms: PermId[], had: PermId[], format: string, isPublic: boolean) {
+    const next = { ...repoEdit };
+    const base = repoEdit[repo]?.had ?? had;
+    if (sameSet(perms, base)) delete next[repo];
+    else next[repo] = { perms, had: base, format, public: isPublic };
+    repoEdit = next;
+  }
+  // The rows as they will be: the edits over the rows on screen, and the repositories given.
+  const q = $derived(found.query.toLowerCase());
+  const rows = $derived.by((): Row[] => {
+    const base = grantsOf(found.items).map((r) => ({ ...r, perms: repoEdit[r.repo]?.perms ?? r.perms }));
+    const shownNames = new Set(base.map((r) => r.repo));
+    const given = Object.entries(repoEdit)
+      .filter(([r, e]) => !e.had.length && e.perms.length && !shownNames.has(r) && (!q || r.toLowerCase().includes(q)))
+      .map(([r, e]): Row => ({ repo: r, format: e.format, public: e.public, perms: e.perms, fresh: true }));
+    return [...given, ...base].filter((r) => r.perms.length);
+  });
+  const rowOf = (repo: string) => rows.find((r) => r.repo === repo);
   // Of the whole list, whatever the search: the public line and the search field.
   const allRows = $derived(grantsOf(access.items));
   const publicOnly = $derived(
@@ -164,15 +183,13 @@
     await Promise.all([reloadAccess(), admins.reload()]);
   }
 
-  let removeOpen = $state(false);
-  // The repositories of the open Remove question: one row's, or the picked ones.
-  let removing = $state<string[]>([]);
-  const askRemove = (names: string[]) => ((removing = names), (removeOpen = true));
-  async function removeAccess() {
-    const names = removing;
-    await api.grants.set([person], names, []);
-    toast.success(`Removed the access of ${person} to ${repoCount(names.length)}.`);
-    await afterChange();
+  /** Takes the access of the person to these repositories out of the draft. */
+  function removeAccess(names: string[]) {
+    for (const n of names) {
+      const r = rowOf(n);
+      stage(n, [], r?.fresh ? [] : (repoEdit[n]?.had ?? r?.perms ?? []), r?.format ?? "", r?.public ?? false);
+    }
+    picked = new Set();
   }
 
   // --- give access and change permissions ---
@@ -180,37 +197,33 @@
   // The repositories where the caller holds Manage access whose name holds q (GET /api/repos?perm=repo.access),
   // each with what the person holds there by a grant (GET /api/users/{name}/access?name=): picking one changes it.
   const formatOf = new Map<string, string>();
+  const publicOf = new Map<string, boolean>();
   async function findRepos(q: string, after?: string) {
     const page = await api.repos.list({ q, perm: ["repo.access"] }, { after, limit: 50 });
-    for (const r of page.items) formatOf.set(r.name, r.format);
+    for (const r of page.items) {
+      formatOf.set(r.name, r.format);
+      publicOf.set(r.name, r.anonymous_read);
+    }
     const theirs = new Map(
       (await api.users.accessTo(person, page.items.map((r) => r.name))).filter((x) => x.via === "permission").map((x) => [x.repo, x.perms]),
     );
     return {
       next: page.next,
       items: page.items.map(
-        (r): GrantChoice => ({ id: r.name, label: r.name, detail: r.anonymous_read ? "Public: anyone can download" : undefined, has: theirs.get(r.name) }),
+        (r): GrantChoice => ({
+          id: r.name,
+          label: r.name,
+          detail: r.anonymous_read ? "Public: anyone can download" : undefined,
+          has: repoEdit[r.name] ? repoEdit[r.name].perms : theirs.get(r.name),
+        }),
       ),
     };
   }
-  async function give(items: GrantItem[]) {
-    const groups = bySet(items);
-    await api.grants.setGroups(groups.map((g) => ({ users: [person], repos: g.ids, perms: g.perms })));
-    toast.success(gaveText(items));
-    await afterChange();
-  }
-  /** "Gave alice access to maven: Download.", "Changed the permissions of alice on 2 repositories.", or both in one sentence. */
-  function gaveText(items: GrantItem[]): string {
-    const fresh = items.filter((i) => !i.had);
-    const changed = items.filter((i) => i.had);
-    const which = (xs: GrantItem[]) => (xs.length === 1 ? xs[0].id : repoCount(xs.length));
-    const set = (xs: GrantItem[]) => {
-      const sets = bySet(xs);
-      return sets.length === 1 ? `: ${repoPhrase(sets[0].perms)}` : "";
-    };
-    if (!changed.length) return `Gave ${person} access to ${which(fresh)}${set(fresh)}.`;
-    if (!fresh.length) return `Changed the permissions of ${person} on ${which(changed)}${set(changed)}.`;
-    return `Gave ${person} access to ${which(fresh)} and changed their permissions on ${which(changed)}.`;
+  function give(items: GrantItem[]) {
+    for (const i of items) {
+      const r = rowOf(i.id);
+      stage(i.id, i.perms, repoEdit[i.id]?.had ?? (r && !r.fresh ? r.perms : (i.had ?? [])), formatOf.get(i.id) ?? r?.format ?? "", publicOf.get(i.id) ?? r?.public ?? false);
+    }
   }
 
   let changeTargets = $state<string[]>([]);
@@ -221,16 +234,51 @@
     changeStart = start;
     changeOpen = true;
   }
-  async function change(items: GrantItem[]) {
-    const names = items.map((i) => i.id);
-    const perms = items[0]?.perms ?? [];
-    await api.grants.set([person], names, perms);
-    toast.success(
-      perms.length
-        ? `Changed the permissions of ${person} on ${repoCount(names.length)}: ${repoPhrase(perms)}.`
-        : `Removed the access of ${person} to ${repoCount(names.length)}.`,
-    );
-    await afterChange();
+  function change(items: GrantItem[]) {
+    for (const i of items) {
+      const r = rowOf(i.id);
+      stage(i.id, i.perms, repoEdit[i.id]?.had ?? (r && !r.fresh ? r.perms : []), r?.format ?? "", r?.public ?? false);
+    }
+    picked = new Set();
+  }
+
+  // --- Save: the server permissions and the repository access, from one SaveBar ---
+  let saveConfirm = $state(false);
+  const serverChanged = $derived(added.length + removed.length > 0);
+  const repoLines = $derived([
+    ...(repoGone.length
+      ? [
+          `${person} loses every permission on ${someNames(repoGone)}, but can still download from a public one; their read tokens lose this access too`,
+        ]
+      : []),
+  ]);
+  const editCount = $derived(added.length + removed.length + repoChanged.length);
+  function discard() {
+    serverValue = [...serverSaved];
+    repoEdit = {};
+  }
+  function save() {
+    if (serverChanged || repoGone.length) saveConfirm = true;
+    else return apply();
+  }
+  async function apply() {
+    try {
+      if (serverChanged) user.data = await api.users.setPermissions(person, serverValue);
+      const sets = new Map<string, { users: string[]; repos: string[]; perms: PermId[] }>();
+      for (const r of repoChanged.filter((r) => repoEdit[r].perms.length)) {
+        const perms = [...repoEdit[r].perms].sort();
+        const k = perms.join(",");
+        const g = sets.get(k);
+        if (g) g.repos.push(r);
+        else sets.set(k, { users: [person], repos: [r], perms });
+      }
+      if (sets.size) await api.grants.setGroups([...sets.values()]);
+      if (repoGone.length) await api.grants.set([person], repoGone, []);
+      repoEdit = {};
+      toast.success(`Saved the permissions of ${person}.`);
+    } finally {
+      await afterChange();
+    }
   }
 
   // --- the account ---
@@ -379,7 +427,7 @@
       >
         {#snippet leading(r)}<FormatIcon format={r.format} class="size-5" />{/snippet}
         {#snippet title(r)}{r.repo}{/snippet}
-        {#snippet badges(r)}{#if !r.public}<LockIcon class="size-3.5 text-muted-foreground" aria-label="Private" />{/if}{/snippet}
+        {#snippet badges(r)}{#if r.fresh}<StatusBadge tone="success">New</StatusBadge>{/if}{#if !r.public}<LockIcon class="size-3.5 text-muted-foreground" aria-label="Private" />{/if}{/snippet}
         {#snippet meta(r)}{repoPhrase(r.perms)}{/snippet}
         {#snippet trailing(r)}
           {#if auth.canRepo(r.repo, "repo.access")}
@@ -389,13 +437,13 @@
               size="sm"
               class="hover:bg-destructive/10 hover:text-destructive"
               aria-label="Remove the access of {person} to {r.repo}"
-              onclick={() => askRemove([r.repo])}>Remove</Button
+              onclick={() => removeAccess([r.repo])}>Remove</Button
             >
           {/if}
         {/snippet}
         {#snippet bulk()}
           <Button variant="outline" size="sm" onclick={() => openChange(pickedNames, ["repo.download"])}>Change permissions</Button>
-          <Button variant="ghost" size="sm" class="hover:bg-destructive/10 hover:text-destructive" onclick={() => askRemove(pickedNames)}>Remove access</Button>
+          <Button variant="ghost" size="sm" class="hover:bg-destructive/10 hover:text-destructive" onclick={() => removeAccess(pickedNames)}>Remove access</Button>
         {/snippet}
         {#snippet empty()}
           {#if found.query}
@@ -414,16 +462,16 @@
     {/if}
   </Section>
 
-  <SaveBar count={added.length + removed.length} onDiscard={() => (serverValue = [...serverSaved])} onSave={() => (serverConfirm = true)} />
+  <SaveBar count={editCount} onDiscard={discard} onSave={save} />
 {/if}
 
 <ConfirmDialog
-  bind:open={serverConfirm}
-  title="Save the server permissions of {person}?"
+  bind:open={saveConfirm}
+  title="Save the permissions of {person}?"
   confirmLabel="Save permissions"
-  destructive={removed.length > 0}
-  changes={serverChanges}
-  onConfirm={saveServer}
+  destructive={removed.length > 0 || repoGone.length > 0}
+  changes={[...(serverChanged ? serverChanges : []), ...repoLines]}
+  onConfirm={apply}
 />
 
 <ConfirmDialog
@@ -433,19 +481,6 @@
   destructive={accountText.destructive}
   changes={accountText.changes}
   onConfirm={applyAccount}
-/>
-
-<ConfirmDialog
-  bind:open={removeOpen}
-  title="Remove the access of {person} to {repoCount(removing.length)}?"
-  description="{someNames(removing)}."
-  confirmLabel="Remove access to {repoCount(removing.length)}"
-  destructive
-  changes={[
-    `${person} loses every permission on ${removing.length === 1 ? "this repository" : "these repositories"}, but can still download from a public one`,
-    `The read tokens of ${person} lose this access too`,
-  ]}
-  onConfirm={removeAccess}
 />
 
 <GrantDialog
@@ -469,7 +504,7 @@
   targets={changeTargets}
   start={changeStart}
   {held}
-  submitLabel={(_, perms) => (perms.length ? "Save permissions" : "Remove access")}
+  submitLabel={(_, perms) => (perms.length ? "Change permissions" : "Remove access")}
   onGive={change}
 />
 

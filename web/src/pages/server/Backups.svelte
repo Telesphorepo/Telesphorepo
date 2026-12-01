@@ -5,6 +5,7 @@
   progress and the page asks for it every two seconds (a Live, with its LiveStatus in that header).
 -->
 <script lang="ts">
+  import { expand } from "$lib/motion.svelte";
   import { toast } from "svelte-sonner";
   import type { PageProps } from "$lib/router.svelte";
   import { api, errorMessage, type Backup, type BackupJob, type Settings, type SettingsMoveStarted } from "$lib/api";
@@ -193,7 +194,7 @@
         </Button>
       </div>
       {#if earlierOpen}
-        <div class="mt-2">
+        <div class="mt-2" transition:expand>
           <ItemList source={earlierSource} caption="Earlier backups" key={(b) => b.name}>
             {#snippet leading()}<ArchiveIcon class="size-5" />{/snippet}
             {#snippet title(b)}<span title={b.name}>{formatDateTime(b.created_at)}</span>{/snippet}

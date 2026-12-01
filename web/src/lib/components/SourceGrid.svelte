@@ -1,6 +1,6 @@
 <!--
   A CardGrid over a source (a Keyset, or listOf(resource)), with the states of DataTable and
-  ItemList: Loading in the space of four rows (after 300 ms; a reload keeps the current cards), an
+  ItemList: three cards in skeleton (the bars after 200 ms; a reload keeps the current cards), an
   error with Try again, `empty` (a CompactEmpty) in a card in place of an empty grid (the grid sits in a `plain` Section, so the card is the surface the empty state needs), and "Load more" for a
   Keyset. `card` renders one ItemCard.
 
@@ -13,7 +13,8 @@
   import type { Snippet } from "svelte";
   import * as Card from "$lib/components/ui/card";
   import CardGrid from "./CardGrid.svelte";
-  import Loading from "./Loading.svelte";
+  import Skeleton from "./Skeleton.svelte";
+  import { Delayed, SKELETON_DELAY, skeletonWidths } from "$lib/delay.svelte";
   import SourceError from "./SourceError.svelte";
   import SourceMore from "./SourceMore.svelte";
   import type { TableSource } from "$lib/load.svelte";
@@ -41,10 +42,31 @@
     emptyText?: string;
     class?: string;
   } = $props();
+
+  const skeleton = new Delayed(SKELETON_DELAY);
 </script>
 
 {#if source.loading && source.items.length === 0}
-  <Loading rows={4} />
+  <div role="status">
+    <span class="sr-only">Loading</span>
+    <CardGrid {max} class={className}>
+      {#each { length: 3 }, i (i)}
+        <!-- An ItemCard in skeleton: the icon and the title, then two fact lines. -->
+        <div aria-hidden="true" class="flex min-w-0 flex-col gap-3 rounded-lg bg-card p-5 ring-1 ring-foreground/10">
+          <div class={["flex flex-col gap-3 transition-opacity duration-300", !skeleton.on && "opacity-0"]}>
+            <div class="flex items-center gap-3">
+              <Skeleton class="size-5 shrink-0 rounded-md" />
+              <Skeleton width={skeletonWidths[i % skeletonWidths.length]} />
+            </div>
+            <div class="flex flex-col gap-2 py-0.5">
+              <Skeleton class="h-2.5" width="80%" />
+              <Skeleton class="h-2.5" width={skeletonWidths[(i + 3) % skeletonWidths.length]} />
+            </div>
+          </div>
+        </div>
+      {/each}
+    </CardGrid>
+  </div>
 {:else if source.error && source.items.length === 0}
   <div class="py-4"><SourceError {source} /></div>
 {:else if source.items.length === 0}

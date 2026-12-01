@@ -3,6 +3,7 @@
 
 import { untrack } from "svelte";
 import { api, errorMessage, type Page, type PageParams } from "$lib/api";
+import { currentGate, type Gate } from "$lib/reveal.svelte";
 
 /**
  * One request and its state. Create it in a component's script; it loads at once.
@@ -21,6 +22,8 @@ export class Resource<T> {
   loading = $state(true);
   #seq = 0;
   #fn: () => Promise<T>;
+  /** The Reveal the component that made this sits in: it waits for the loads (lib/reveal.svelte.ts). */
+  #gate: Gate | undefined = currentGate();
 
   constructor(fn: () => Promise<T>, opts: { lazy?: boolean } = {}) {
     this.#fn = fn;
@@ -33,7 +36,9 @@ export class Resource<T> {
     this.loading = true;
     this.error = "";
     try {
-      const d = await this.#fn();
+      const req = this.#fn();
+      this.#gate?.track(req);
+      const d = await req;
       if (seq === this.#seq) this.data = d;
     } catch (e) {
       if (seq === this.#seq) this.error = errorMessage(e);
@@ -242,6 +247,7 @@ export class Keyset<T> {
   #seq = 0;
   #fn: (p: PageParams) => Promise<Page<T>>;
   #limit: number;
+  #gate: Gate | undefined = currentGate();
 
   constructor(fn: (p: PageParams) => Promise<Page<T>>, limit = 50, first?: Promise<Page<T>>) {
     this.#fn = fn;
@@ -266,6 +272,7 @@ export class Keyset<T> {
     const seq = ++this.#seq;
     this.loading = true;
     this.error = "";
+    this.#gate?.track(req);
     try {
       const p = await req;
       if (seq !== this.#seq) return;

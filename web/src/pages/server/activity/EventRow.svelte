@@ -8,6 +8,7 @@
     <EventRow event={e} {action} open={openId === e.id} ontoggle={...} {formatOf} {filters} onfilter={...} />
 -->
 <script lang="ts">
+  import { expand } from "$lib/motion.svelte";
   import type { AuditAction, AuditEvent } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
   import StatusBadge from "$lib/components/StatusBadge.svelte";
@@ -83,7 +84,7 @@
 
   {#if open}
     <!-- The details line up with the sentence; on a phone they take the whole row. -->
-    <div id="event-{e.id}" class="flex gap-3 px-3 pt-1 pb-4">
+    <div id="event-{e.id}" transition:expand class="flex gap-3 px-3 pt-1 pb-4">
       <span class={[timeWidth, "shrink-0 max-sm:hidden"]}></span>
       <span class="w-6 shrink-0 max-sm:hidden"></span>
       <div class="flex min-w-0 flex-1 flex-col gap-3">

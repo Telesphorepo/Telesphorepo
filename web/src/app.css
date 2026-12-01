@@ -14,13 +14,13 @@
 */
 
 /*
-  The canvas (branding/README.md, Canvas colors): in light, a quiet warm tint of Paper; in dark, a
+  The canvas (branding/README.md, Canvas colors): in light, a near-white with the faintest warmth of Paper; in dark, a
   deep navy from Carbon. Text is a Carbon ink in light and Paper in dark. --card stays a clean
   surface that lifts off the canvas; every grey of the UI (hover, stripe, panel, muted, borders)
   takes the hue of its canvas, so nothing reads as a cold grey on a warm page.
 */
 :root {
-	--background: oklch(0.97 0.011 85);
+	--background: oklch(0.984 0.004 95);
 	--foreground: oklch(0.17 0.02 272);
 	--card: oklch(1 0 0);
 	--card-foreground: oklch(0.17 0.02 272);
@@ -31,26 +31,29 @@
 	--primary-foreground: oklch(0.29 0.055 70);
 	/* Readable link text on the page background (yellow alone is too light on white). */
 	--link: oklch(0.5 0.11 72);
-	--hover: oklch(0.948 0.012 85);
+	--hover: oklch(0.955 0.006 95);
 	/* Zebra stripe of table rows: between the card and --hover. */
-	--stripe: oklch(0.982 0.005 85);
+	--stripe: oklch(0.984 0.003 95);
+	/* A skeleton bar (Skeleton) and the light that sweeps across it. */
+	--skeleton: oklch(0.942 0.006 95);
+	--shimmer: oklch(1 0 0 / 0.7);
 	--selected: oklch(0.945 0.055 88);
 	--selected-foreground: oklch(0.29 0.055 70);
 	/* The quiet panel fill: the details column, code blocks, the drop zone. */
-	--panel: oklch(0.975 0.008 85);
-	--secondary: oklch(0.955 0.01 85);
+	--panel: oklch(0.978 0.004 95);
+	--secondary: oklch(0.958 0.005 95);
 	--secondary-foreground: oklch(0.21 0.02 272);
-	--muted: oklch(0.952 0.012 85);
+	--muted: oklch(0.956 0.006 95);
 	/* Meta and help text: at least 4.5:1 on --background, --panel and --muted. */
-	--muted-foreground: oklch(0.47 0.022 75);
-	--accent: oklch(0.952 0.012 85);
+	--muted-foreground: oklch(0.47 0.016 85);
+	--accent: oklch(0.956 0.006 95);
 	--accent-foreground: oklch(0.21 0.02 272);
 	--destructive: oklch(0.56 0.235 27);
 	--success: oklch(0.52 0.13 155);
 	--warning: oklch(0.53 0.12 68);
-	--border: oklch(0.905 0.012 85);
-	--input: oklch(0.9 0.013 85);
-	--ring: oklch(0.72 0.03 80);
+	--border: oklch(0.91 0.006 95);
+	--input: oklch(0.905 0.007 95);
+	--ring: oklch(0.72 0.025 85);
 	--chart-1: oklch(0.905 0.182 98.111);
 	--chart-2: oklch(0.795 0.184 86.047);
 	--chart-3: oklch(0.681 0.162 75.834);
@@ -59,22 +62,22 @@
 	/* The one series of a bar chart (the size by format of the Settings overview): Gold Deep, 3.99:1 on the card. */
 	--chart-bar: #a8760f;
 	--radius: 0.5rem;
-	--sidebar: oklch(0.97 0.011 85);
+	--sidebar: oklch(0.984 0.004 95);
 	--sidebar-foreground: oklch(0.17 0.02 272);
 	--sidebar-primary: oklch(0.801 0.138 83);
 	--sidebar-primary-foreground: oklch(0.29 0.055 70);
-	--sidebar-accent: oklch(0.952 0.012 85);
+	--sidebar-accent: oklch(0.956 0.006 95);
 	--sidebar-accent-foreground: oklch(0.21 0.02 272);
-	--sidebar-border: oklch(0.905 0.012 85);
-	--sidebar-ring: oklch(0.72 0.03 80);
-	--scrollbar-thumb: oklch(0.85 0.014 85);
-	--scrollbar-thumb-hover: oklch(0.74 0.018 85);
-	--scrollbar-thumb-active: oklch(0.62 0.02 80);
+	--sidebar-border: oklch(0.91 0.006 95);
+	--sidebar-ring: oklch(0.72 0.025 85);
+	--scrollbar-thumb: oklch(0.85 0.007 95);
+	--scrollbar-thumb-hover: oklch(0.74 0.009 95);
+	--scrollbar-thumb-active: oklch(0.62 0.01 90);
 	/*
 	  Ticket parts (branding/README.md, Ticket badge): the fill and the ink of a TicketBadge,
 	  neutral and gold, and the paper and the shadow of the admission ticket.
 	*/
-	--ticket: oklch(0.935 0.014 85);
+	--ticket: oklch(0.94 0.007 95);
 	--ticket-foreground: oklch(0.3 0.025 272);
 	--ticket-gold: oklch(0.9 0.075 86);
 	--ticket-gold-foreground: oklch(0.32 0.065 70);
@@ -104,6 +107,8 @@
 	--link: oklch(0.83 0.12 83);
 	--hover: oklch(0.27 0.042 273);
 	--stripe: oklch(0.245 0.04 273);
+	--skeleton: oklch(0.3 0.04 273);
+	--shimmer: oklch(1 0 0 / 0.05);
 	--selected: oklch(0.35 0.065 84);
 	--selected-foreground: oklch(0.96 0.03 88);
 	--panel: oklch(0.205 0.036 273);
@@ -200,6 +205,25 @@
 		50% {
 			opacity: 0.35;
 			transform: scale(0.75);
+		}
+	}
+	/* Motion: short and ease-out; none under reduced motion (below). A page or a tab fades in as it
+	   shows (Reveal), and its cards fade in one after the other, 60ms apart (staggerCards). */
+	--ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+	--animate-reveal: fade-in-soft 180ms var(--ease-out-quart) both;
+	--animate-card-in: fade-in-soft 320ms var(--ease-out-quart) both;
+	--animate-shimmer: shimmer 1.8s linear infinite;
+	@keyframes fade-in-soft {
+		from {
+			opacity: 0;
+		}
+	}
+	@keyframes shimmer {
+		from {
+			background-position: 100% 0;
+		}
+		to {
+			background-position: -100% 0;
 		}
 	}
 	/* The page container. Every Settings page uses the full content column next to the sidebar. */
@@ -487,4 +511,74 @@ td [data-slot="row-end"] > :is([data-variant="ghost"], [data-variant="link"]):no
 		align-items: center;
 		width: auto;
 	}
+}
+
+/*
+  A skeleton bar (Skeleton.svelte): one light sweeps across every bar on the screen at once, since
+  the gradient is laid out on the window. Under reduced motion the bars stand still.
+*/
+[data-slot="skeleton"] {
+	background-color: var(--skeleton);
+	background-image: linear-gradient(100deg, transparent 35%, var(--shimmer) 50%, transparent 65%);
+	background-size: 200% 100%;
+	background-attachment: fixed;
+	background-repeat: no-repeat;
+	animation: var(--animate-shimmer);
+}
+
+/* A Collapsible opens down to its height. */
+[data-slot="collapsible-content"] {
+	overflow: hidden;
+}
+[data-slot="collapsible-content"][data-state="open"] {
+	animation: var(--animate-collapsible-down);
+	animation-duration: 180ms;
+	animation-timing-function: var(--ease-out-quart);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[data-fill] :is(a, button) {
+		transition-delay: 0s !important;
+	}
+	[data-slot="skeleton"] {
+		animation: none;
+		background-image: none;
+	}
+}
+
+/*
+  The sliding fill of the open item of the sidebar, a tab row and a switch (slidingFill in
+  lib/fill.ts): one element under the items glides to the open item (300ms, ease-in-out), which
+  drops its own fill. The text of the new item takes its open color as the fill arrives, not
+  before; the item it left fades back at once.
+*/
+[data-slot="sliding-fill"] {
+	position: absolute;
+	top: 0;
+	left: 0;
+	border-radius: var(--radius-lg);
+	background-color: var(--selected);
+	pointer-events: none;
+	transition-property: transform, width, height, opacity;
+	transition-duration: 300ms;
+	transition-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+}
+[data-fill] :is(a, button) {
+	position: relative;
+	transition-property: color, font-weight, background-color, border-color, box-shadow;
+	transition-duration: 200ms, 200ms, 100ms, 100ms, 100ms;
+	transition-timing-function: ease-out;
+}
+[data-fill] :is([aria-current="page"], [role="tab"][aria-selected="true"], [role="radio"][aria-checked="true"]) {
+	background-color: transparent;
+	border-color: transparent;
+	box-shadow: none;
+	transition-delay: 140ms, 140ms, 0ms, 0ms, 0ms;
+}
+/* In a switch (Segmented, Tabs) the fill is the raised segment of the chosen option. */
+:is([data-slot="segmented"], [data-slot="tabs-list"]) > [data-slot="sliding-fill"] {
+	background-color: var(--background);
+	box-shadow:
+		0 1px 2px oklch(0 0 0 / 0.05),
+		0 0 0 1px var(--border);
 }

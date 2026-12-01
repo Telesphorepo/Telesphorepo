@@ -1,6 +1,7 @@
 <!--
   Tabs that are pages: each tab is a link with its own address (the tabs of a repository, the tabs
-  of a repository's settings, Activity). The open tab fills its whole item, as in the sidebar. No
+  of a repository's settings, Activity). The open tab fills its whole item, as in the sidebar, and
+  the fill slides to the next open tab (slidingFill). No
   line runs under the row: space separates the tabs from their content, so no rule in the content
   nearly meets a line of the sidebar. On a narrow screen the row scrolls sideways without a
   scrollbar, the open tab scrolls into view, and the edge where tabs are cut off fades out.
@@ -11,6 +12,7 @@
   import type { Component } from "svelte";
   import { cn } from "$lib/utils";
   import { fadeEdges } from "$lib/fade";
+  import { slidingFill } from "$lib/fill";
 
   let {
     label,
@@ -29,7 +31,7 @@
   // Keep the open tab in view when the row is wider than the screen.
   $effect(() => {
     const i = items.findIndex((t) => t.active);
-    const el = row?.children[i] as HTMLElement | undefined;
+    const el = row?.querySelectorAll("a")[i];
     if (!row || !el || row.scrollWidth <= row.clientWidth) return;
     row.scrollLeft = Math.max(0, el.offsetLeft - row.offsetLeft - 16);
   });
@@ -39,7 +41,8 @@
   bind:this={row}
   aria-label={label}
   use:fadeEdges
-  class={cn("-mx-1 mb-(--tabs-gap) flex gap-1 overflow-x-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}
+  use:slidingFill
+  class={cn("relative -mx-1 mb-(--tabs-gap) flex gap-1 overflow-x-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}
 >
   {#each items as t (t.href)}
     <a

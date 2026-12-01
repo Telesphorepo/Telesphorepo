@@ -8,9 +8,9 @@
   muted meta line parted by " · ", and the column headings hide. Inside a card or a dialog the
   table reaches 12px into the padding, so its text lines up with the title.
 
-  Loading and error show in the table body, under the column headings. Loading shows nothing for
-  300 ms, then a quiet indicator in the space of four rows (Loading); a reload keeps the current rows
-  on screen. An empty table is never drawn: `empty` (a CompactEmpty) shows in its place, without
+  Loading and error show in the table body, under the column headings. Loading shows four rows
+  that keep their stripes, and after 200 ms a skeleton bar in each cell, in the shape of the
+  columns; a reload keeps the current rows on screen. An empty table is never drawn: `empty` (a CompactEmpty) shows in its place, without
   column headings. Inside a Section the card is the surface, so the row drops its dashed frame. A keyset source gets "Load more"
   under it; with `auto` the next page loads as the end of the rows comes into view. With `href`, a click anywhere on a row opens it (put the same link on the row's name,
   so the keyboard reaches it); controls inside the row keep their own click.
@@ -67,7 +67,8 @@
 <script lang="ts" generics="T, K extends string | number">
   import type { Snippet } from "svelte";
   import * as Table from "$lib/components/ui/table";
-  import Loading from "./Loading.svelte";
+  import Skeleton from "./Skeleton.svelte";
+  import { Delayed, SKELETON_DELAY, skeletonWidths } from "$lib/delay.svelte";
   import PickBar from "./PickBar.svelte";
   import PickBox from "./PickBox.svelte";
   import SourceError from "./SourceError.svelte";
@@ -142,10 +143,12 @@
   const span = $derived(columns.length + (pick.on ? 1 : 0));
   const rowPicks = $derived(pick.on && pickOnRow && !href && !pickOff);
 
+  const skeleton = new Delayed(SKELETON_DELAY);
+
   // One row look: a single line of fixed height, rounded ends like the sidebar items, stripes on
   // every second row, and a fill under the pointer.
   const rowClass =
-    "group/row h-row border-0 even:bg-stripe hover:bg-hover data-[state=selected]:bg-selected [&>td]:py-0 [&>td:first-child]:rounded-l-lg [&>td:last-child]:rounded-r-lg";
+    "group/row h-row border-0 transition-colors duration-100 even:bg-stripe hover:bg-hover data-[state=selected]:bg-selected [&>td]:py-0 [&>td:first-child]:rounded-l-lg [&>td:last-child]:rounded-r-lg";
 </script>
 
 <svelte:window onpointerdown={pick.onpointerdown} onmousedown={pick.onmousedown} onkeydown={pick.onkeydown} />
@@ -179,9 +182,23 @@
     </Table.Header>
     <Table.Body>
       {#if source.loading && source.items.length === 0}
-        <Table.Row class="border-0 hover:bg-transparent">
-          <Table.Cell colspan={span} class="p-0"><Loading rows={4} /></Table.Cell>
-        </Table.Row>
+        <!-- The skeleton: rows in the shape of the columns; on a phone only the name. -->
+        {#each { length: 4 }, i (i)}
+          <Table.Row role={i ? undefined : "status"} class={cn(rowClass, "hover:bg-transparent even:hover:bg-stripe")}>
+            {#if pick.on}<Table.Cell class="w-10 min-w-10 p-0 max-sm:hidden"></Table.Cell>{/if}
+            {#each columns as c, ci (ci)}
+              <Table.Cell class={cn(!c.grow && "max-sm:hidden")}>
+                {#if !ci && !i}<span class="sr-only">Loading</span>{/if}
+                {#if skeleton.on && (c.label || c.grow)}
+                  <Skeleton
+                    class={cn("animate-in fade-in duration-300", c.align === "right" && "ml-auto")}
+                    width={c.grow ? `min(${skeletonWidths[i % skeletonWidths.length]}, ${[13, 9, 16, 11][i % 4]}rem)` : `${3 + ((i + ci) % 3)}rem`}
+                  />
+                {/if}
+              </Table.Cell>
+            {/each}
+          </Table.Row>
+        {/each}
       {:else if source.error && source.items.length === 0}
         <Table.Row class="border-0 hover:bg-transparent">
           <Table.Cell colspan={span} class="py-4 whitespace-normal"><SourceError {source} /></Table.Cell>
