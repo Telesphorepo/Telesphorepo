@@ -209,6 +209,10 @@ func (c *client) answerError(resp *http.Response, b []byte) error {
 			if p.Status == 0 {
 				p.Status = resp.StatusCode
 			}
+			p.Title, p.Detail = serverText(p.Title), serverText(p.Detail)
+			if p.Remedy != nil {
+				p.Remedy.URL = serverText(p.Remedy.URL)
+			}
 			return &problemError{p: p, server: c.id.base(), version: c.serverVersion()}
 		}
 		var e struct {
@@ -216,7 +220,7 @@ func (c *client) answerError(resp *http.Response, b []byte) error {
 			ETag  *string `json:"etag"`
 		}
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return &problemError{p: problem{Type: "about:blank", Title: http.StatusText(resp.StatusCode), Detail: e.Error,
+			return &problemError{p: problem{Type: "about:blank", Title: http.StatusText(resp.StatusCode), Detail: serverText(e.Error),
 				Status: resp.StatusCode, ETag: e.ETag}, server: c.id.base(), version: c.serverVersion()}
 		}
 	}

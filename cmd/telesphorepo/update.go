@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,32 +75,60 @@ func removeOld() {
 	}
 }
 
-// updateCmd installs the CLI of the server: the server of the project of the current folder, else
-// SERVER, else the one enrolled server.
+// updateCmd installs the CLI of the server: SERVER, else the server of the project of the current
+// folder when this computer has its device, else the one enrolled server. The project file alone
+// never picks it: a project cloned from someone else could name any server, and update runs the
+// binary that server sends.
 func updateCmd(ctx context.Context, args []string) error {
 	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
 		return usage("update")
 	}
 	var id identity
-	p, err := findProject(".")
-	switch {
-	case err == nil && p != nil:
-		id = p.id
-	case len(args) == 1:
-		if id, err = parseIdentity(args[0]); err != nil {
-			return err
-		}
-	default:
-		if id, err = pickServer("update"); err != nil {
-			return err
-		}
+	var err error
+	if len(args) == 1 {
+		id, err = parseIdentity(args[0])
+	} else {
+		id, err = pickServer("update")
+	}
+	if err != nil {
+		return err
 	}
 	return update(ctx, id)
+}
+
+// trusted reports whether this computer has a device of the server id: the CLI offers to update
+// from a server only when the person once approved it. A server that a project file names, or
+// that answers a command, could otherwise make the CLI install any binary it sends.
+func trusted(id identity) bool {
+	d, _, err := deviceOf(id)
+	return err == nil && d != nil
+}
+
+// updateOverHTTP is the error of an update from a server on plain http, other than this computer:
+// anyone on the way could swap the archive and its SHA256SUMS alike.
+func updateOverHTTP(id identity) error {
+	if id.scheme == "https" || isLoopbackHost(id.host) {
+		return nil
+	}
+	return fmt.Errorf("%s answers on plain http, so the CLI it sends cannot be trusted: anyone on the network could replace it. Update from its https address, or download the CLI from its page", id.base())
+}
+
+// isLoopbackHost reports whether host names this computer.
+func isLoopbackHost(host string) bool {
+	h := strings.Trim(host, "[]")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // update installs the CLI of the server id in place of the running binary, after it checks the
 // SHA-256 of the archive. It never installs an older CLI: a newer CLI works with an older server.
 func update(ctx context.Context, id identity) error {
+	if err := updateOverHTTP(id); err != nil {
+		return err
+	}
 	c := newClient(id)
 	sums, err := fetch(ctx, c, "/cli/SHA256SUMS")
 	if err != nil {

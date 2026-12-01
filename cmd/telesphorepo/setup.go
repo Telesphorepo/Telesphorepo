@@ -300,13 +300,18 @@ func setupCI(ctx context.Context, c *client, d *deviceFile, repo, tool, dir stri
 	}
 	defer func() {
 		if sn.Note != "" {
-			note("%s", sn.Note)
+			note("%s", serverText(sn.Note))
 		}
 	}()
 	if sn.File == "" {
 		step("Paste this into the shell build step of the job:")
 		fmt.Fprintf(os.Stderr, "\n%s\n", errp.code(sn.Code))
 		return nil
+	}
+	// The server names the file: it must stay inside the repository (a server could name
+	// ../../.bashrc).
+	if !filepath.IsLocal(filepath.FromSlash(sn.File)) {
+		return fmt.Errorf("the server named a CI file outside the repository; nothing was written")
 	}
 	root := gitRoot(dir)
 	target := filepath.Join(root, filepath.FromSlash(sn.File))

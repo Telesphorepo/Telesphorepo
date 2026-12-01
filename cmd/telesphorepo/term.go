@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -90,8 +91,12 @@ func styleQuestion(q string) string {
 }
 
 // openBrowser opens url in the default browser. It returns false when this computer has no
-// browser to open.
+// browser to open, or url is no http or https address: the URL can come from the server, and the
+// handler of the system also runs programs, shares and other schemes.
 func openBrowser(url string) bool {
+	if u, err := neturl.Parse(url); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
 	var cmd *exec.Cmd
 	switch {
 	case runtime.GOOS == "windows":

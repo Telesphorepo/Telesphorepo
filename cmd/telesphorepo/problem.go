@@ -127,3 +127,24 @@ func (e *problemError) render(w io.Writer) {
 		}
 	}
 }
+
+// serverText is text a server sent, made safe to print: one line with no control characters (no
+// escape sequences that drive the terminal), and no line that a CI runner reads as a command
+// ("::set-output", "##vso["). In CI the output of the CLI is the build log, and the server may be
+// one the person does not run.
+func serverText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == 0x0a || r == 0x0d || r == 0x09: // line breaks and tabs
+			return ' '
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "::") || strings.HasPrefix(s, "##") {
+		s = "> " + s
+	}
+	return s
+}

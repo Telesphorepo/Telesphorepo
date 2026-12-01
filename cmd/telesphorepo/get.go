@@ -72,8 +72,12 @@ type getAuth struct {
 // download fetches raw into dest ("" for the last path segment of the URL in the current folder).
 func (g *getter) download(ctx context.Context, raw, dest string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return fmt.Errorf("%q is not an http or https URL of a file", raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		// Never the argument itself: it can hold a password or a signature, and this lands in build logs.
+		return errors.New("the URL is not an http or https URL of a file")
+	}
+	if u.User != nil {
+		return errors.New("the URL must not hold a user name or password: the CLI signs in with the device of this computer")
 	}
 	if dest == "" {
 		if dest, err = fileName(u); err != nil {
@@ -109,7 +113,7 @@ func (g *getter) download(ctx context.Context, raw, dest string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("cannot download %s: %w", u.Redacted(), unwrapURL(err))
+		return fmt.Errorf("cannot download %s: %w", shown(u), unwrapURL(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -120,7 +124,7 @@ func (g *getter) download(ctx context.Context, raw, dest string) error {
 		_, err := io.Copy(os.Stdout, p.reader(resp.Body))
 		p.end()
 		if err != nil {
-			return fmt.Errorf("cannot download %s: %w", u.Redacted(), err)
+			return fmt.Errorf("cannot download %s: %w", shown(u), err)
 		}
 		return nil
 	}
@@ -130,7 +134,7 @@ func (g *getter) download(ctx context.Context, raw, dest string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("cannot download %s: %w", u.Redacted(), err)
+		return fmt.Errorf("cannot download %s: %w", shown(u), err)
 	}
 	if resp.ContentLength >= 0 {
 		done("Saved %s (%s)", dest, humanBytes(resp.ContentLength))
@@ -156,7 +160,7 @@ func (g *getter) auth(ctx context.Context, u *url.URL) (*getAuth, error) {
 	if d == nil {
 		host, port, err := splitHostPort(u.Host, defaultPort(strings.ToLower(u.Scheme)))
 		if err != nil {
-			return nil, fmt.Errorf("%q is not an http or https URL of a file", u.Redacted())
+			return nil, fmt.Errorf("%q is not an http or https URL of a file", shown(u))
 		}
 		return &getAuth{id: identity{scheme: strings.ToLower(u.Scheme), host: host, port: port, basePath: guessBase(u)}}, nil
 	}
@@ -219,7 +223,7 @@ func fileName(u *url.URL) (string, error) {
 	name := path.Base(u.Path)
 	if strings.HasSuffix(u.Path, "/") || name == "/" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) ||
 		filepath.Base(name) != name {
-		return "", fmt.Errorf("%s names no file. Name one with: telesphorepo get -o FILE URL", u.Redacted())
+		return "", fmt.Errorf("%s names no file. Name one with: telesphorepo get -o FILE URL", shown(u))
 	}
 	return name, nil
 }
@@ -227,7 +231,7 @@ func fileName(u *url.URL) (string, error) {
 // statusError is the error of an answer that is not 2xx: the URL and the status, the reason of
 // the server, and for 401 and 403 what the person does.
 func statusError(u *url.URL, resp *http.Response, a *getAuth) error {
-	msg := fmt.Sprintf("%s answered %s", u.Redacted(), resp.Status)
+	msg := fmt.Sprintf("%s answered %s", shown(u), resp.Status)
 	if why := reason(resp); why != "" {
 		msg += " (" + why + ")"
 	}
@@ -257,7 +261,7 @@ func reason(resp *http.Response) string {
 	}
 	for _, s := range []string{b.Detail, b.Error, b.Title} {
 		if s != "" {
-			return s
+			return serverText(s)
 		}
 	}
 	return ""
@@ -372,4 +376,12 @@ func humanBytes(n int64) string {
 		f, unit = f/1024, u
 	}
 	return fmt.Sprintf("%.1f %s", f, unit)
+}
+
+// shown is a URL as messages print it: without its user, query and fragment. A signed download
+// link carries its signature in the query, and a message of the CLI often ends up in a build log.
+func shown(u *url.URL) string {
+	c := *u
+	c.User, c.RawQuery, c.ForceQuery, c.Fragment, c.RawFragment = nil, "", false, "", ""
+	return c.String()
 }

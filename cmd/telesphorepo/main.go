@@ -301,7 +301,7 @@ func handle(ctx context.Context, cmd string, err error) (code int, again bool) {
 			return 0, true
 		case remedyUpdateCLI:
 			id, perr := parseIdentity(pe.server)
-			if perr == nil && confirm("Update now?", true) {
+			if perr == nil && trusted(id) && confirm("Update now?", true) {
 				if err := update(ctx, id); err != nil {
 					report(err)
 				}
@@ -362,7 +362,7 @@ func compatStop(ctx context.Context, cmd string, ce *compatError) int {
 	}
 	printSummaries(ce)
 	id, err := parseIdentity(ce.server)
-	if err != nil || !confirm("Update now?", true) {
+	if err != nil || !trusted(id) || !confirm("Update now?", true) {
 		fmt.Fprintln(os.Stderr, "Install the CLI of the server:")
 		codeLine(installLine(id))
 		return 1

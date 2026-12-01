@@ -284,7 +284,7 @@ func (cp *compat) drift(ctx context.Context) {
 	}
 	cp.state.DriftNotice = today
 	cp.save()
-	if cp.helper || !interactive() {
+	if cp.helper || !interactive() || !trusted(cp.id) {
 		warn("telesphorepo: the server %s has CLI %s, you have %s. Run: %s",
 			cp.id.base(), errp.bold(cp.state.ServerVersion), version, errp.code("telesphorepo update "+cp.id.base()))
 		return
