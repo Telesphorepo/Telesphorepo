@@ -178,8 +178,22 @@ func (a *API) setMembers(w http.ResponseWriter, r *http.Request, c *route.Call) 
 			added = append(added, name)
 		}
 	}
-	if len(added) > 0 && !a.canEach(w, r, p, added, perm.RepoSettings) {
-		return
+	if len(added) > 0 {
+		// A name that names no repo gets the 400 of the update below.
+		found, err := a.repos.ByNames(r.Context(), added)
+		if err != nil {
+			route.Fail(w, r, err)
+			return
+		}
+		var known []string
+		for _, name := range added {
+			if found[name] != nil {
+				known = append(known, name)
+			}
+		}
+		if len(known) > 0 && !a.canEach(w, r, p, known, perm.RepoSettings) {
+			return
+		}
 	}
 	repo, err := a.repos.Update(r.Context(), c.Repo.Name, repos.Patch{Members: in.Members})
 	if err != nil {

@@ -1239,9 +1239,7 @@ The commands, each in its own file of `cmd/telesphorepo`, keep these rules:
 - **`update [SERVER]`** installs the server's CLI after the SHA-256 check, through a new file and a
   rename next to the running binary, and makes the helper link again. SERVER names the server,
   else the project's server or the one enrolled server, but only one this computer has a device
-  of: a project file alone, or a server that answers a command, never picks the binary. It refuses
-  a server on plain http other than this computer, where anyone on the way could swap the archive
-  and its sums.
+  of: a project file alone, or a server that answers a command, never picks the binary.
 - **`docker-credential-telesphorepo`** is the same binary under a second name (see **Docker
   credential helper mode**).
 

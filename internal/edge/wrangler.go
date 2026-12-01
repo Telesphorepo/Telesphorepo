@@ -93,8 +93,8 @@ func (m *mod) wrangler(s *settings.Snapshot, bundled bool) ([]byte, error) {
 			"producers": []producer{{Binding: copyQueueBinding, Queue: copyQueue(home)}},
 			"consumers": []consumer{{Queue: copyQueue(home), MaxBatchSize: 100, MaxRetries: 10, MaxBatchTimeout: 5}},
 		},
-		"triggers": map[string]any{"crons": []string{gapCron}},
-		"vars":     map[string]string{"PREFIX": storage.S3Prefix.Get(s)},
+		"triggers":      map[string]any{"crons": []string{gapCron}},
+		"vars":          map[string]string{"PREFIX": storage.S3Prefix.Get(s)},
 		"observability": observability,
 	}
 	if bundled {

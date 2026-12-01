@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -104,31 +103,9 @@ func trusted(id identity) bool {
 	return err == nil && d != nil
 }
 
-// updateOverHTTP is the error of an update from a server on plain http, other than this computer:
-// anyone on the way could swap the archive and its SHA256SUMS alike.
-func updateOverHTTP(id identity) error {
-	if id.scheme == "https" || isLoopbackHost(id.host) {
-		return nil
-	}
-	return fmt.Errorf("%s answers on plain http, so the CLI it sends cannot be trusted: anyone on the network could replace it. Update from its https address, or download the CLI from its page", id.base())
-}
-
-// isLoopbackHost reports whether host names this computer.
-func isLoopbackHost(host string) bool {
-	h := strings.Trim(host, "[]")
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
-}
-
 // update installs the CLI of the server id in place of the running binary, after it checks the
 // SHA-256 of the archive. It never installs an older CLI: a newer CLI works with an older server.
 func update(ctx context.Context, id identity) error {
-	if err := updateOverHTTP(id); err != nil {
-		return err
-	}
 	c := newClient(id)
 	sums, err := fetch(ctx, c, "/cli/SHA256SUMS")
 	if err != nil {
