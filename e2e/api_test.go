@@ -278,7 +278,9 @@ func TestAPISessionRule(t *testing.T) {
 		apiWant(t, s, http.MethodPost, "/api/tokens", map[string]any{"name": "ui"}, frank, http.StatusCreated)
 		// A new password ends frank's other sessions and keeps the one that set it.
 		elsewhere := s.SignIn(t, "frank", "frank-password-1")
-		apiWant(t, s, http.MethodPatch, "/api/users/frank", map[string]any{"password": "frank-password-2"}, frank, http.StatusOK)
+		// A new password of one's own needs the current one, so a session alone cannot take the account.
+		apiWant(t, s, http.MethodPatch, "/api/users/frank", map[string]any{"password": "frank-password-2"}, frank, http.StatusForbidden)
+		apiWant(t, s, http.MethodPatch, "/api/users/frank", map[string]any{"password": "frank-password-2", "current_password": "frank-password-1"}, frank, http.StatusOK)
 		apiWant(t, s, http.MethodGet, "/api/me", nil, frank, http.StatusOK)
 		apiWant(t, s, http.MethodGet, "/api/me", nil, elsewhere, http.StatusUnauthorized)
 	})

@@ -366,8 +366,8 @@
           <Button
             variant="outline"
             size="sm"
-            disabled={!covers}
-            title={covers ? undefined : notCovered}
+            disabled={!covers || self}
+            title={self ? "Change your own password under Your account, Security: it asks for the current one." : covers ? undefined : notCovered}
             onclick={() => ((password = ""), (pwOpen = true))}>Reset password</Button
           >
         {/if}

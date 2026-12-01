@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -336,17 +337,35 @@ func (a *API) createUser(w http.ResponseWriter, r *http.Request, c *route.Call) 
 	httpx.WriteJSON(w, http.StatusCreated, u)
 }
 
-// updateUser changes a password: {password}. A person changes their own; with people.manage, the
-// password of a person whose permissions the caller holds all of (403 otherwise).
+// updateUser changes a password: {password}. A person changes their own with their current one,
+// {current_password} (403 when it is wrong), so a session that someone else holds cannot take
+// the account over; with people.manage, the password of a person whose permissions the caller
+// holds all of (403 otherwise).
 func (a *API) updateUser(w http.ResponseWriter, r *http.Request, c *route.Call) {
 	p := c.P
 	var in struct {
-		Password *string `json:"password"`
+		Password        *string `json:"password"`
+		CurrentPassword string  `json:"current_password"`
 	}
 	if !a.kit.Decode(w, r, &in) {
 		return
 	}
 	name := r.PathValue("username")
+	if name == p.Username && in.Password != nil {
+		if err := a.auth.CheckPassword(r, name, in.CurrentPassword); err != nil {
+			if d, ok := auth.RetryAfter(err); ok {
+				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(d.Seconds())))))
+				httpx.Error(w, r, http.StatusTooManyRequests, "too many attempts; try again later")
+				return
+			}
+			if errors.Is(err, auth.ErrBadCredentials) {
+				httpx.Error(w, r, http.StatusForbidden, "the current password is not right")
+				return
+			}
+			route.Fail(w, r, err)
+			return
+		}
+	}
 	if name != p.Username {
 		if !p.Is(auth.CredSession) || !p.Perms.Has(perm.PeopleManage) {
 			httpx.Error(w, r, http.StatusForbidden, "permission required: "+perm.Current().Label(perm.PeopleManage))

@@ -281,6 +281,14 @@ func (s *Service) Authenticate(r *http.Request, username, password string) (*Pri
 	return s.authenticate(r.Context(), s.clientIP(r), username, password, true)
 }
 
+// CheckPassword verifies the password of username (never a token), with the failed-attempt rate
+// limits of the client address of r and of the username: ErrBadCredentials, a rate-limit error
+// (RetryAfter) or an internal error.
+func (s *Service) CheckPassword(r *http.Request, username, password string) error {
+	_, err := s.authenticate(r.Context(), s.clientIP(r), username, password, false)
+	return err
+}
+
 // Failed counts a failed attempt of the client address of r with a credential that the service
 // does not verify itself (e.g. a CI identity token), and of username when it is not "".
 func (s *Service) Failed(r *http.Request, username string) {

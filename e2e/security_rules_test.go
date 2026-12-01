@@ -8,8 +8,8 @@ import (
 )
 
 // A permission over one repo, or one settings group, never reaches past it: what a change would
-// give or expose beyond the repo needs the permission of that, and a password alone never
-// replaces a second factor.
+// give or expose beyond the repo needs the permission of that, a password alone never replaces a
+// second factor, a session alone never changes the password, and a publish token has an end.
 func TestPermissionsStayInTheirBounds(t *testing.T) {
 	t.Parallel()
 	s := StartServer(t, ServerOpts{})
@@ -67,4 +67,23 @@ func TestPermissionsStayInTheirBounds(t *testing.T) {
 	// new one needs a proof of one of them.
 	st, b = s.API(t, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": "another"}, sess)
 	want("adding a factor without a proof of one", st, b, http.StatusBadRequest)
+
+	// A publish session renewed for ever still ends publish.session_max_age after it started.
+	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"publish.session_max_age": "1m"}, s.Admin(), nil)
+	s.SetPerms(t, pub, m, "repo.download", "repo.publish")
+	d := s.EnrollDevice(t, m)
+	nonce := s.Challenge(t, d.ID)
+	ps := mustSession(t, "mint a renewable session")(s.API(t, http.MethodPost, "/api/publish/sessions?renewable=1",
+		map[string]any{"device_id": d.ID, "repo": pub, "nonce": nonce, "signature": d.Sign(nonce, pub)}, nil))
+	var renewed struct {
+		ValidForMS int64 `json:"valid_for_ms"`
+	}
+	s.MustAPI(t, http.MethodPost, "/api/publish/sessions/"+ps.ID+"/renew", map[string]string{"renewal_key": ps.RenewalKey}, ps.Auth(), &renewed)
+	if renewed.ValidForMS <= 0 || renewed.ValidForMS > 60_000 {
+		t.Fatalf("a renewal under a 1m limit: valid for %d ms, want at most 60000", renewed.ValidForMS)
+	}
+
+	// A new password of one's own needs the current one.
+	st, b = s.API(t, http.MethodPatch, "/api/users/"+m, map[string]any{"password": "manager-pass-2"}, sess)
+	want("a new password without the current one", st, b, http.StatusForbidden)
 }

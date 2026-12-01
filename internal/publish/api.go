@@ -48,6 +48,14 @@ var (
 			}
 			return nil
 		}})
+	SessionMaxAge = settings.Duration(&settings.Def{Key: "publish.session_max_age", Default: "6h", Label: "Longest publish",
+		Help: "A publish token ends this long after it was created, however often its client renews it, so a token that leaks from a running job stops working. A job that publishes for longer needs a longer limit. The maximum setting is 1d.",
+		Validate: func(v any) error {
+			if d := v.(time.Duration); d < time.Minute || d > 24*time.Hour {
+				return errors.New("must be between 1m and 1d")
+			}
+			return nil
+		}})
 	DeviceTTL = settings.Duration(&settings.Def{Key: "publish.device_ttl", Default: "90d", Label: "Device lifetime",
 		Help: "An enrolled device key of the Telesphorepo CLI can start publish sessions for this time. After this time, the developer must enroll the device again."})
 )
@@ -120,7 +128,7 @@ func Module() module.Module {
 			x.CIProvider(GitHubActions())
 			x.CIProvider(Jenkins())
 			x.Settings(&settings.Group{ID: "publishing", Label: "Publishing", Perm: perm.SettingsGeneral,
-				Defs: []*settings.Def{SessionTTL.Def(), DeviceTTL.Def()}})
+				Defs: []*settings.Def{SessionTTL.Def(), SessionMaxAge.Def(), DeviceTTL.Def()}})
 			x.Init(func(ctx context.Context, h *module.Host) error {
 				m.h = h
 				h.Repos.OnPurge(purge(h.DB.W)) // empties the module's rows of a repo in batches before the repo row goes

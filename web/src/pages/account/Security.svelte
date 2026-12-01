@@ -97,12 +97,14 @@
 
   // --- password (local accounts), in a dialog ---
   let passwordOpen = $state(false);
+  let current = $state("");
   let password = $state("");
   let repeat = $state("");
   // Flag a mismatch only once the second entry can no longer become the first.
   const mismatch = $derived(repeat !== "" && password !== "" && repeat !== password && !password.startsWith(repeat));
 
   function startPassword() {
+    current = "";
     password = "";
     repeat = "";
     passwordOpen = true;
@@ -111,7 +113,8 @@
   async function changePassword() {
     if (!user) return;
     if (password !== repeat) throw new Error("The two passwords differ. Enter the same password twice.");
-    await api.users.update(user.username, { password });
+    await api.users.update(user.username, { password, current_password: current });
+    current = "";
     password = "";
     repeat = "";
     toast.success("Changed your password");
@@ -362,8 +365,11 @@
   </Section>
 {/snippet}
 
-<ShortFormDialog bind:open={passwordOpen} title="Change your password" submitLabel="Change password" canSubmit={!!password && !!repeat && !mismatch} onSubmit={changePassword}>
+<ShortFormDialog bind:open={passwordOpen} title="Change your password" submitLabel="Change password" canSubmit={!!current && !!password && !!repeat && !mismatch} onSubmit={changePassword}>
   <input type="text" autocomplete="username" value={user?.username ?? ""} hidden readonly />
+  <FormField label="Current password" for="pw-current">
+    <Input id="pw-current" type="password" autocomplete="current-password" bind:value={current} />
+  </FormField>
   <FormField label="New password" for="new-password" hint="The password needs at least 8 characters.">
     <Input id="new-password" type="password" autocomplete="new-password" bind:value={password} />
   </FormField>

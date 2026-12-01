@@ -272,9 +272,13 @@ INSERT INTO publish_session_renewals (session_id, secret_hash) VALUES (?, ?);
 -- name: GetPublishRenewal :one
 SELECT secret_hash FROM publish_session_renewals WHERE session_id = ?;
 
+-- A renewal moves the deadline window_seconds ahead, never past max_age_seconds after the
+-- session started (publish.session_max_age): a session renewed for ever does not live for ever.
 -- name: RenewPublishSession :one
-UPDATE publish_sessions SET expires_at = unixepoch() + CAST(sqlc.arg(window_seconds) AS INTEGER)
+UPDATE publish_sessions SET expires_at = MIN(unixepoch() + CAST(sqlc.arg(window_seconds) AS INTEGER),
+  publish_sessions.created_at + CAST(sqlc.arg(max_age_seconds) AS INTEGER))
 WHERE publish_sessions.id = sqlc.arg(id) AND publish_sessions.closed_at IS NULL AND publish_sessions.expires_at > unixepoch()
+  AND publish_sessions.created_at + CAST(sqlc.arg(max_age_seconds) AS INTEGER) > unixepoch()
   AND (via = 'oidc' OR EXISTS (SELECT 1 FROM users u WHERE u.id = publish_sessions.user_id AND u.disabled = 0))
   AND (via <> 'device' OR EXISTS (SELECT 1 FROM devices d WHERE d.id = publish_sessions.device_id AND d.revoked_at IS NULL AND d.expires_at > unixepoch()))
   AND (via <> 'oidc' OR EXISTS (SELECT 1 FROM publish_trusts t WHERE t.id = publish_sessions.trust_id AND t.disabled = 0))

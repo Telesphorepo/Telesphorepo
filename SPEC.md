@@ -673,7 +673,9 @@ Shapes and status details are in the handlers.
 - **Read tokens.** `/api/tokens` (list: any credential; create and delete: UI session). The token
   shows once. A token cannot mint tokens. SSO users cannot create one (403).
 - **People** (`/api/users`, `/api/administrators`, `/api/people`; `people.manage`, a UI session
-  may change its own password; `/api/people` also `repo.access` on a repo). The rule throughout:
+  may change its own password with its current one (`current_password`, under the sign-in rate
+  limits), so a session someone else holds cannot take the account; `/api/people` also
+  `repo.access` on a repo). The rule throughout:
   a caller gives, takes or touches only permissions they hold (403), and changes another person's
   password or disabled state only when they hold every permission of that person. The server
   refuses (409) a change that leaves no enabled holder of `people.manage`, or that takes a server
@@ -1134,7 +1136,9 @@ also reads that repo.
 needs a usable device, an OIDC session an enabled policy. A bad, unknown, closed or expired token
 counts toward the rate limit and answers 401. The CLI and browser opt into renewal at mint. The
 initial deadline lets the client prepare the publish. While it runs, renewal gives the session up
-to 90 seconds from each renewal, bounded by `publish.session_ttl`. The client keeps the separate
+to 90 seconds from each renewal, bounded by `publish.session_ttl`, and never past
+`publish.session_max_age` (6h, at most 1d) after it was created, so a token that leaks from a
+job that keeps renewing still ends. The client keeps the separate
 renewal key in memory and passes only the publish token to upload requests and build tools. The
 server stores the key's hash and updates the existing deadline by session ID. An ended session
 cannot renew. The client closes the token when the publish ends. If it disappears, the latest

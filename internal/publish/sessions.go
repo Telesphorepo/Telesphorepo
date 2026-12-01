@@ -309,7 +309,7 @@ func (s *Service) RenewSession(ctx context.Context, p *auth.Principal, id int64,
 	}
 	window := max(time.Second, min(90*time.Second, s.sessionTTL().Truncate(time.Second)))
 	expires, err := s.wq.RenewPublishSession(ctx, dbq.RenewPublishSessionParams{
-		ID: id, WindowSeconds: int64(window / time.Second),
+		ID: id, WindowSeconds: int64(window / time.Second), MaxAgeSeconds: int64(SessionMaxAge.Get(s.settings.Current()) / time.Second),
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return sessionRenewal{}, denied

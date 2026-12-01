@@ -109,7 +109,8 @@ export type Proof = { totp_code?: string; passkey?: unknown; recovery_code?: str
 export type FreshProof = Proof | { grant: string };
 
 export type NewUser = { username: string; password: string; permissions: PermId[] };
-export type UserPatch = { password: string };
+/** A new password; changing one's own needs current_password. */
+export type UserPatch = { password: string; current_password?: string };
 
 /** PATCH /api/repos, PATCH /api/users, PUT /api/grants: how many items changed. */
 export type Changed = { changed: number };

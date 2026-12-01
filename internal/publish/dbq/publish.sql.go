@@ -1683,8 +1683,10 @@ func (q *Queries) PurgePublishSessions(ctx context.Context, arg PurgePublishSess
 }
 
 const renewPublishSession = `-- name: RenewPublishSession :one
-UPDATE publish_sessions SET expires_at = unixepoch() + CAST(?1 AS INTEGER)
-WHERE publish_sessions.id = ?2 AND publish_sessions.closed_at IS NULL AND publish_sessions.expires_at > unixepoch()
+UPDATE publish_sessions SET expires_at = MIN(unixepoch() + CAST(?1 AS INTEGER),
+  publish_sessions.created_at + CAST(?2 AS INTEGER))
+WHERE publish_sessions.id = ?3 AND publish_sessions.closed_at IS NULL AND publish_sessions.expires_at > unixepoch()
+  AND publish_sessions.created_at + CAST(?2 AS INTEGER) > unixepoch()
   AND (via = 'oidc' OR EXISTS (SELECT 1 FROM users u WHERE u.id = publish_sessions.user_id AND u.disabled = 0))
   AND (via <> 'device' OR EXISTS (SELECT 1 FROM devices d WHERE d.id = publish_sessions.device_id AND d.revoked_at IS NULL AND d.expires_at > unixepoch()))
   AND (via <> 'oidc' OR EXISTS (SELECT 1 FROM publish_trusts t WHERE t.id = publish_sessions.trust_id AND t.disabled = 0))
@@ -1693,11 +1695,14 @@ RETURNING publish_sessions.expires_at
 
 type RenewPublishSessionParams struct {
 	WindowSeconds int64
+	MaxAgeSeconds int64
 	ID            int64
 }
 
+// A renewal moves the deadline window_seconds ahead, never past max_age_seconds after the
+// session started (publish.session_max_age): a session renewed for ever does not live for ever.
 func (q *Queries) RenewPublishSession(ctx context.Context, arg RenewPublishSessionParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, renewPublishSession, arg.WindowSeconds, arg.ID)
+	row := q.db.QueryRowContext(ctx, renewPublishSession, arg.WindowSeconds, arg.MaxAgeSeconds, arg.ID)
 	var expires_at int64
 	err := row.Scan(&expires_at)
 	return expires_at, err
