@@ -53,10 +53,12 @@ Linux. Use bun, not npm.
   small and focused, so a test that does not fit gets leaner (fewer containers and client images,
   one check per rule) rather than split off or given more time; `e2erun.ReferenceBudget` stays as
   it is. The scale and macOS zones have no budget.
-- **Before the push, the zones the branch touches pass here:** core for a change to the server or
-  the UI, clients for the CLI, import for the Nexus import, and the scale zone
-  (`go tool task test scale`) for a hot query, an index or a request path. `e2e-extended.yml` is
-  for the person to start on GitHub, not an agent.
+- **Before the push, the zones the branch touches pass here:** core for a change to the server,
+  clients for the CLI, import for the Nexus import, and the scale zone
+  (`go tool task test scale`) for a hot query, an index or a request path. A change only to the
+  UI sources (`web/src`) and Markdown runs no zone: the e2e tests drive the API and real clients,
+  never the UI, so `cd web && bun run build` is its check, and CI skips the zones for it too.
+  `e2e-extended.yml` is for the person to start on GitHub, not an agent.
 - **Batch fixes before you push.** Each push to an open pull request starts CI again. If CI
   fails, read its log and reproduce the failure here. Push the fix after the local check passes.
 - Keep SPEC.md current in the same change (see **SPEC.md** below).
