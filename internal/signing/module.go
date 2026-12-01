@@ -85,6 +85,9 @@ type mod struct {
 func (m *mod) field() repos.Field {
 	return repos.Field{
 		Name: Field,
+		// A key signs for every repo that names it: choosing one is managing the keys, or a
+		// manager of one repo could have the server sign their packages with another's key.
+		Perm: PermManage,
 		Applies: func(format, kind string) bool {
 			s := m.h.Formats.Get(format)
 			return kind == repos.KindHosted && s != nil && s.SigningKey

@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -112,7 +113,38 @@ func (h *Handler) group() *settings.Group {
 	return &settings.Group{ID: "sso", Label: "Single sign-on", Perm: PermManage, Page: "/settings/sign-in",
 		Defs: []*settings.Def{Issuer.Def(), ClientID.Def(), ClientSecret.Def(), RedirectURL.Def(), Scopes.Def(),
 			SessionTTL.Def(), ApprovalMaxAge.Def(), PermissionClaim.Def(), PermissionMap.Def(), auth.PasswordLogin.Def()},
-		Validate: validate, Test: h.test, Apply: h.apply}
+		Validate: validate, Test: h.test, Apply: h.apply, Grants: grants}
+}
+
+// grants is what the SSO group gives once patch is saved: the server permissions of the map that
+// will hold, when patch touches the map, the claim or the connection. Another identity provider,
+// or another claim, can assert any value of the map.
+func grants(cur *settings.Snapshot, patch map[string]json.RawMessage) perm.Set {
+	touched := false
+	for _, k := range append(slices.Clone(connectionKeys), PermissionClaim.Name(), PermissionMap.Name()) {
+		if _, ok := patch[k]; ok {
+			touched = true
+		}
+	}
+	if !touched {
+		return perm.Set{}
+	}
+	m := PermissionMap.Get(cur)
+	if raw, ok := patch[PermissionMap.Name()]; ok {
+		m = nil
+		if json.Unmarshal(raw, &m) != nil {
+			return perm.Current().All(perm.ScopeServer) // the change is refused anyway; claim the most
+		}
+	}
+	var out perm.Set
+	for _, ids := range m {
+		s, err := perm.Current().Parse(perm.ScopeServer, ids)
+		if err != nil {
+			return perm.Current().All(perm.ScopeServer)
+		}
+		out = out.Union(s)
+	}
+	return out
 }
 
 // problems returns the field errors of an SSO configuration that is on.

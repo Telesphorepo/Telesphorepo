@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Telesphorepo/Telesphorepo/internal/format"
 )
 
 // A .crate file is a gzipped tar of the folder <name>-<version>/, with the Cargo.toml that
@@ -37,10 +39,12 @@ func readManifest(r io.Reader) ([]byte, error) {
 		}
 		return nil, bad("the file is not a .crate: it is not gzip")
 	}
-	tr := tar.NewReader(gz)
+	tr := format.NewBoundedTar(gz)
 	for {
 		h, err := tr.Next()
 		switch {
+		case errors.Is(err, format.ErrArchiveTooLarge):
+			return nil, bad("the .crate is too large: %v", err)
 		case errors.Is(err, io.EOF):
 			return nil, bad("the .crate holds no Cargo.toml")
 		case errors.Is(err, io.ErrUnexpectedEOF):

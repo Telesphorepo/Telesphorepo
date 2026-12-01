@@ -75,11 +75,12 @@ func auditEvents(t *testing.T, s *Server, action, repo string) []auditEntry {
 	return page.Items
 }
 
-// signInIP fails one sign-in as a new username with headers hdr and returns the client address
+// signInIP fails one sign-in of a new account with headers hdr and returns the client address
 // that the audit log recorded for it.
 func signInIP(t *testing.T, s *Server, hdr map[string]string) string {
 	t.Helper()
 	user := RandName("nobody")
+	s.CreateUser(t, user, "right-password-1")
 	st, b := apiHeaders(t, s, http.MethodPost, "/api/auth/login", map[string]string{"username": user, "password": "wrong-password"}, nil, hdr)
 	if st != http.StatusUnauthorized {
 		t.Fatalf("failed sign-in: status %d, want 401: %s", st, b)

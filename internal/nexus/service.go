@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -407,6 +408,10 @@ func (s *Service) UpdateSource(ctx context.Context, id int64, in SourceUpdate) (
 	baseURL := row.BaseUrl
 	if in.BaseURL != nil {
 		baseURL = *in.BaseURL
+	}
+	// The stored password goes only to the address it was given for.
+	if in.Password == nil && creds.Password != "" && !sameHost(row.BaseUrl, baseURL) {
+		return nil, fmt.Errorf("%w: give the password again for the new address of Nexus", ErrInvalid)
 	}
 	if baseURL, err = check(ctx, baseURL, creds); err != nil {
 		return nil, err
@@ -1371,4 +1376,11 @@ func (s *Service) mirrorMessage(op *ops.Op) string {
 		}
 	}
 	return "Uploads and deletes start after the switch-over from " + name + "."
+}
+
+// sameHost reports whether two addresses have the same scheme, host and port.
+func sameHost(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	return errA == nil && errB == nil && strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }

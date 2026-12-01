@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/assets"
+	"github.com/Telesphorepo/Telesphorepo/internal/format"
 	"github.com/Telesphorepo/Telesphorepo/internal/version"
 )
 
@@ -185,11 +186,14 @@ func tarMember(sp *assets.Spooled, match func(string) bool) ([]byte, error) {
 	if err != nil {
 		return nil, bad("the file is not a gzip archive")
 	}
-	tr := tar.NewReader(gz)
+	tr := format.NewBoundedTar(gz)
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			return nil, bad("the archive has no PKG-INFO in its top folder")
+		}
+		if errors.Is(err, format.ErrArchiveTooLarge) {
+			return nil, bad("%v", err)
 		}
 		if err != nil {
 			return nil, bad("the archive does not read: %v", err)
@@ -200,7 +204,7 @@ func tarMember(sp *assets.Spooled, match func(string) bool) ([]byte, error) {
 		if h.Size > maxMetadata {
 			return nil, bad("the core metadata is larger than %d MiB", maxMetadata>>20)
 		}
-		b, err := io.ReadAll(tr)
+		b, err := io.ReadAll(io.LimitReader(tr, maxMetadata+1))
 		if err != nil {
 			return nil, bad("the archive does not read: %v", err)
 		}

@@ -147,6 +147,12 @@ type Group struct {
 	Test func(ctx context.Context, d *Draft) error
 	// Apply runs before a PATCH of the group saves. It may take the change over (Applied).
 	Apply func(ctx context.Context, c *ApplyCall) (*Applied, error)
+	// Grants returns the server permissions that the group gives people once patch is saved over
+	// cur, when patch touches a setting that decides them, else the empty set. The API saves
+	// such a patch only for a person who holds all of them, so the group's own permission never
+	// gives more than its holder has (an SSO permission map that makes its editor an
+	// administrator).
+	Grants func(cur *Snapshot, patch map[string]json.RawMessage) perm.Set
 
 	checks []func(d *Draft) // AddCheck
 }

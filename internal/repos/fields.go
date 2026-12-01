@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/Telesphorepo/Telesphorepo/internal/perm"
 )
 
 // Field is a repo value that a module owns and keeps in its own table, e.g. "signing_key" of the
@@ -28,6 +30,10 @@ type Field struct {
 	Committed func(repoID int64, v json.RawMessage)
 	// Load returns the value of repoID from the module's memory; nil: none.
 	Load func(repoID int64) json.RawMessage
+	// Perm is the server permission that a person needs to give the field a new value; "": the
+	// settings of the repo are enough. A field that reaches beyond its repo (the signing key, which
+	// signs for every repo that names it) sets it.
+	Perm perm.ID
 }
 
 // AddField registers f. It runs before the server serves.
@@ -39,6 +45,16 @@ func (s *Service) AddField(f Field) {
 		panic(fmt.Sprintf("repos: field %q registered twice", f.Name))
 	}
 	s.fields = append(s.fields, f)
+}
+
+// FieldPerm returns the server permission that changing field name needs ("" for none).
+func (s *Service) FieldPerm(name string) perm.ID {
+	for _, f := range s.fields {
+		if f.Name == name {
+			return f.Perm
+		}
+	}
+	return ""
 }
 
 // FieldNames returns the names of the fields that apply to repos of format and kind, in

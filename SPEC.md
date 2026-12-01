@@ -462,7 +462,10 @@ Each module's `Register` names its groups (e.g. `internal/move/module.go`,
 - **SSO rules.** SSO is on iff `oidc.issuer` is set; it then needs a confidential client. The
   redirect URL is `oidc.redirect_url`, else `base_url` + `/api/auth/oidc/callback`.
   `oidc.permission_map` maps values of the claim `oidc.permission_claim` to server permission IDs;
-  a repository permission is refused. `signin.password_login=publishers` needs the issuer. A PATCH
+  a repository permission is refused. A PATCH that touches the map, the claim or the connection
+  saves only for a person who holds every server permission the map will give
+  (`settings.Group.Grants`, checked in `patchSettings`): another provider or claim can assert any
+  value, so `signin.manage` alone never makes an administrator. `signin.password_login=publishers` needs the issuer. A PATCH
   changing the provider fetches the discovery document first; on failure nothing is saved. The
   issuer is only whitespace-trimmed (trailing slashes must match the IdP).
 - **SSO startup guard.** When the stored SSO settings fail at startup (e.g. a client secret that
@@ -699,7 +702,12 @@ Shapes and status details are in the handlers.
   update (`PATCH /api/repos/{name}`, `repos.Service.Update`) checks the whole new state first, then
   saves it in one transaction with the field values, the format's `OnRepoChange` and one
   `repo.update` event. A new proxy's remote is checked first (502 unless `force`). A proxy's
-  password is never returned. A group has 1 to 50 members of its own format. `PATCH /api/repos`
+  password is never returned, and goes only to the origin it was given for: a new scheme or host
+  needs it again (the same holds for a Nexus source). What reaches beyond the repo needs a server
+  permission, not `repo.settings`: changing a proxy's remote address (All repositories: the
+  server fetches it and serves the answer) and a repo field with `repos.Field.Perm` (the
+  `signing_key`: Manage signing keys). A group has 1 to 50 members of its own format; adding a
+  member needs `repo.settings` on it, since the group's networks then read it. `PATCH /api/repos`
   refuses to make public a repo that has allowed networks. `POST /api/repos/delete` checks every
   repo and its operation, gives every repo its `delete` operation in one transaction, answers 202,
   and runs each delete as a task of the core module (see **Repo operations**); the repo shows
@@ -919,8 +927,10 @@ archives with their SHA-256 and the commands to install one by hand.
 - **Setup-only session.** A UI session of a local account that needs the second factor and has
   none reaches only the routes whose policy is `route.Setup` (`/api/me`, `/api/auth/logout`,
   `/api/security...`); every other route answers 403 `second_factor_required`. The break-glass
-  `admin` follows the same rule. The `/api/security` routes need a UI session, so a password alone
-  cannot add a factor, and cannot publish.
+  `admin` follows the same rule. The `/api/security` routes need a UI session. Adding or removing
+  a factor and new recovery codes (`route.SetupFactor`) need, once the account has a factor, a
+  proof of one in `X-Telesphorepo-Proof` (`totp`, `passkey` or `recovery <code>`,
+  `auth.CheckFactorProof`), so a password alone cannot add a factor, replace one, or publish.
 - **Dev mode.** `telesphorepo-server dev` calls `auth.SetDevMode`, an in-process flag: not a
   setting, not an env var, and not reachable from `serve`. In dev mode a person without a factor
   gets a full session, and a device approval or manual session without a factor passes; a factor
@@ -1183,7 +1193,11 @@ root package `changelog`. Every request carries
 server and follows no redirect; only the download of `get` follows redirects, and it drops the
 device proof on a redirect to another origin (a presigned URL of the store). No command takes a
 token as an argument, and the CLI never prints a CI token, a session token or a setup code; in
-GitHub Actions it prints `::add-mask::` for each token before a child starts.
+GitHub Actions it prints `::add-mask::` for each token before a child starts. Its output often is
+a public build log, so a message names a URL without its user, query or fragment (a signed link
+signs in its query), and text from a server goes through `serverText`: one line, no control
+characters, and no line that a CI runner reads as a command (`::`, `##`). It opens only an http or
+https address in the browser, and writes a CI file only inside the repository.
 
 **Output.** The CLI talks to the person on stderr and prints results on stdout; a build tool's
 output passes through untouched. On a terminal it styles both streams
@@ -1223,7 +1237,11 @@ The commands, each in its own file of `cmd/telesphorepo`, keep these rules:
 - **`status`** prints accounts, device state, `credHelpers` entries and what `publish` would do,
   and no secret.
 - **`update [SERVER]`** installs the server's CLI after the SHA-256 check, through a new file and a
-  rename next to the running binary, and makes the helper link again.
+  rename next to the running binary, and makes the helper link again. SERVER names the server,
+  else the project's server or the one enrolled server, but only one this computer has a device
+  of: a project file alone, or a server that answers a command, never picks the binary. It refuses
+  a server on plain http other than this computer, where anyone on the way could swap the archive
+  and its sums.
 - **`docker-credential-telesphorepo`** is the same binary under a second name (see **Docker
   credential helper mode**).
 
@@ -1891,7 +1909,10 @@ the local one, so `edge.access_ttl` (at most 5 minutes) is the bound.
   server, whose commit writes the pointer.
 - *Audit and logs.* The server records no download events, so none are lost; edge downloads are
   absent from the server's access log. The Worker never logs `Authorization`, cookies or query
-  strings.
+  strings, and its deploy turns off the invocation logs of Workers Logs
+  (`observability.logs.invocation_logs`), which would keep each request's URL with a signed
+  link's signature. It answers 404 under `/.telesphorepo-edge/`, the cache keys of its own
+  objects.
 - *Uploads.* Every other method goes to the server, body streamed. Cloudflare caps request bodies
   (100 MB Free and Pro, 200 MB Business, Worker or not), so CLI and large web UI uploads use the
   resumable upload routes in chunks, and Docker pushes use `docker.direct_uploads` (a DNS-only
@@ -2121,6 +2142,9 @@ changed master key) are dropped, and the server logs the repo ids.
 
 **Proxies** (`internal/proxy`).
 
+- Every outbound client of an address people configure (proxies, Nexus, IP list sources, a CI
+  pipeline's issuer) dials through `httpx.OutboundDialer`, which refuses link-local and cloud
+  metadata addresses after DNS, so neither a redirect nor a DNS answer reaches them.
 - A new proxy checks its remote once with the format's `ProxyProbe` (`force: true` skips it,
   `proxy.Check`). A token realm that refuses the credentials fails the check.
 - `format.Spec.Classify(repo, remote, path)` sorts a path into an `assets.Class`
@@ -2750,7 +2774,8 @@ its actions (`Extender.AuditActions`; core in `internal/api/registry.go`), and `
 refuses an unregistered one. The middleware sets the actor (`audit.WithActor`); services record
 inside the change's transaction (`RecordTx`); jobs record as `audit.System`, CLI user commands as
 `cli`. Events never hold secrets: `settings.update` records keys only, `file.link.create` never the
-signature.
+signature, and `signin.failed` names an account only when one has that name (people paste a
+password into the name field).
 
 - Client IP addresses appear only here. `proxy-candidates` lists untrusted proxies, not clients;
   the access log still records the IP.

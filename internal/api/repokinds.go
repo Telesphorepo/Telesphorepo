@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/access"
@@ -162,6 +163,22 @@ func (a *API) setMembers(w http.ResponseWriter, r *http.Request, c *route.Call) 
 		Members []string `json:"members"`
 	}
 	if !a.kit.Decode(w, r, &in) {
+		return
+	}
+	// A new member serves its files through the group, also to those the group's own networks
+	// let in: only a person who decides who reads the member (its settings) may add it.
+	current, err := a.repos.MemberRepos(r.Context(), c.Repo)
+	if err != nil {
+		route.Fail(w, r, err)
+		return
+	}
+	var added []string
+	for _, name := range in.Members {
+		if !slices.ContainsFunc(current, func(m *repos.Repo) bool { return m.Name == name }) {
+			added = append(added, name)
+		}
+	}
+	if len(added) > 0 && !a.canEach(w, r, p, added, perm.RepoSettings) {
 		return
 	}
 	repo, err := a.repos.Update(r.Context(), c.Repo.Name, repos.Patch{Members: in.Members})

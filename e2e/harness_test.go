@@ -1374,7 +1374,7 @@ func (s *Server) Password(t testing.TB, user string) string {
 // EnrollTOTP adds totpFactors TOTP factors to user through the API. It signs in with the
 // password only, so a person who needs the second factor must not have one yet (the session of
 // such a person without one reaches the setup routes); the factors are added one after the
-// other on it.
+// other on it, each after the first with a proof of one added before.
 func (s *Server) EnrollTOTP(t testing.TB, user string) {
 	t.Helper()
 	u := s.user(user)
@@ -1384,7 +1384,11 @@ func (s *Server) EnrollTOTP(t testing.TB, user string) {
 			SetupID string `json:"setup_id"`
 			Secret  string `json:"secret"`
 		}
-		s.MustAPI(t, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("e2e %d", i+1)}, sess, &setup)
+		var auth Auth = sess
+		if len(u.factors) > 0 {
+			auth = s.TOTPProof(t, sess, user)
+		}
+		s.MustAPI(t, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("e2e %d", i+1)}, auth, &setup)
 		if setup.Secret == "" || setup.SetupID == "" {
 			t.Fatalf("POST /api/security/totp/begin for %s: no setup_id or secret in the answer", user)
 		}

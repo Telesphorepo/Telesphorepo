@@ -29,6 +29,10 @@ var (
 			if u, _ := url.Parse(v.(string)); u != nil && strings.Trim(u.Path, "/") != "" {
 				return errors.New("must be only the address of the S3 API, with nothing after the host: put the bucket name in the bucket setting")
 			}
+			// The endpoint is no secret and reads back as typed: the keys have settings of their own.
+			if u, _ := url.Parse(v.(string)); u != nil && (u.User != nil || u.RawQuery != "" || u.Fragment != "") {
+				return errors.New("must be only the address of the S3 API, without a user, a password or a query: the keys have settings of their own")
+			}
 			return nil
 		}})
 	S3Region = settings.String(&settings.Def{Key: "s3.region", Empty: "auto", Label: "S3 region",

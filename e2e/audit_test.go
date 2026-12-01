@@ -76,6 +76,10 @@ func TestAudit(t *testing.T) {
 	if st, b := s.API(t, http.MethodPost, "/api/auth/login", map[string]string{"username": w, "password": "wrong-password"}, nil); st != http.StatusUnauthorized {
 		t.Fatalf("login with a wrong password: status %d: %s", st, b)
 	}
+	// A password typed into the name field is no account's name: the log keeps no trace of it.
+	if st, b := s.API(t, http.MethodPost, "/api/auth/login", map[string]string{"username": "pasted-Secret-77", "password": "x"}, nil); st != http.StatusUnauthorized {
+		t.Fatalf("login with an unknown name: status %d: %s", st, b)
+	}
 	sess := s.Login(t, w, pw)
 	ps := s.MintSession(t, w, repo)
 	resp, body := authPut(t, s, "/maven/"+repo+"/g/a/1.0/a-1.0.jar", "jar", ps.Auth())
@@ -126,7 +130,7 @@ func TestAudit(t *testing.T) {
 	}
 	// Settings and user changes name the keys and fields, never the values.
 	raw, _ := json.Marshal(all)
-	for _, secret := range []string{"100h", "new-writer-pass-99", "wrong-password", ps.Token} {
+	for _, secret := range []string{"100h", "new-writer-pass-99", "wrong-password", "pasted-Secret-77", ps.Token} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("audit log holds the value %q", secret)
 		}

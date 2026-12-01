@@ -40,6 +40,9 @@ type Policy struct {
 	TokenHeader string
 	// FreshFactor needs a fresh second factor in the header auth.ProofHeader (Call.Proof).
 	FreshFactor bool
+	// FactorProof needs, from a local account that has a second factor, a proof of it in the
+	// header auth.ProofHeader (a recovery code counts): the routes that change its factors.
+	FactorProof bool
 	// Perm is the server permission the caller holds ("" for none).
 	Perm perm.ID
 	// AnyPerm passes a caller who holds one of these server permissions.
@@ -287,6 +290,10 @@ var (
 	// Setup needs a UI session, setup-only or full: the routes that a person without the second
 	// factor they need may use (their account, sign-out, the second-factor setup).
 	Setup = Policy{Accept: auth.CredSession | auth.CredSetupSession}
+	// SetupFactor is Setup for the routes that add or remove a second factor or make new
+	// recovery codes: an account that has a factor proves it first (FactorProof), so a password
+	// alone never replaces it.
+	SetupFactor = Policy{Accept: auth.CredSession | auth.CredSetupSession, FactorProof: true}
 	// AnyUser needs a password, a read token or a UI session (GET and HEAD routes only).
 	AnyUser = Policy{Accept: auth.CredPassword | auth.CredReadToken | auth.CredSession}
 )

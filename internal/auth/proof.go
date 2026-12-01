@@ -44,6 +44,29 @@ type Proof struct {
 // against the username like failed passwords. Errors: ErrNoSecondFactor, ErrProofMissing,
 // ErrBadSecondFactor, ErrGrantRequired, ErrGrantUsed, a rate-limit error or an internal error.
 func (s *Service) CheckProof(ctx context.Context, p *Principal, header string) (*Proof, error) {
+	return s.checkProof(ctx, p, header, false)
+}
+
+// CheckFactorProof is the proof of a local account that already has a second factor and changes
+// its factors (adds or removes one, makes new recovery codes): a TOTP code, a passkey assertion
+// or one of its recovery codes, which is used up. Without it, a password alone would replace the
+// factor of an account. It returns nil, nil for an account with no factor yet: its first factor
+// needs no proof.
+func (s *Service) CheckFactorProof(ctx context.Context, p *Principal, header string) (*Proof, error) {
+	if p.Kind == KindOIDC {
+		return nil, nil
+	}
+	has, err := s.rq.HasSecondFactor(ctx, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if has == 0 {
+		return nil, nil
+	}
+	return s.checkProof(ctx, p, header, true)
+}
+
+func (s *Service) checkProof(ctx context.Context, p *Principal, header string, recovery bool) (*Proof, error) {
 	kind, value, _ := strings.Cut(strings.TrimSpace(header), " ")
 	value = strings.TrimSpace(value)
 	if p.Kind == KindOIDC {
@@ -79,6 +102,11 @@ func (s *Service) CheckProof(ctx context.Context, p *Principal, header string) (
 			return nil, ErrProofMissing
 		}
 		in.Passkey = b
+	case "recovery":
+		if !recovery {
+			return nil, ErrProofMissing
+		}
+		in.RecoveryCode = value
 	default:
 		return nil, ErrProofMissing
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/Telesphorepo/Telesphorepo/internal/access"
 	"github.com/Telesphorepo/Telesphorepo/internal/audit"
 	"github.com/Telesphorepo/Telesphorepo/internal/auth"
+	"github.com/Telesphorepo/Telesphorepo/internal/httpx"
 	"github.com/Telesphorepo/Telesphorepo/internal/namesearch"
 	"github.com/Telesphorepo/Telesphorepo/internal/perm"
 	"github.com/Telesphorepo/Telesphorepo/internal/publish/dbq"
@@ -583,7 +584,7 @@ func (s *Service) provider(ctx context.Context, issuer string) (*gooidc.Provider
 	}
 	// The provider keeps this context for later key fetches without its deadline, so the
 	// client carries the timeout.
-	cctx := gooidc.ClientContext(context.WithoutCancel(ctx), &http.Client{Timeout: oidcTimeout})
+	cctx := gooidc.ClientContext(context.WithoutCancel(ctx), &http.Client{Timeout: oidcTimeout, Transport: httpx.OutboundTransport()})
 	dctx, cancel := context.WithTimeout(cctx, oidcTimeout)
 	defer cancel()
 	p, err := gooidc.NewProvider(dctx, issuer)

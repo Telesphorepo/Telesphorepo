@@ -105,6 +105,11 @@ func (s *Service) RecordSignIn(r *http.Request, userID int64, username, method s
 // recordSignInFailed writes a failed sign-in to the audit log; username is the name that was
 // tried, reason says which step failed.
 func (s *Service) recordSignInFailed(r *http.Request, username, reason string) {
+	// Only the name of an account: people paste a password into the name field, and the
+	// audit log keeps what it records and shows it to its readers.
+	if _, err := s.rq.GetUserByUsername(r.Context(), username); err != nil {
+		username = "(no such account)"
+	}
 	ctx := audit.WithActor(r.Context(), audit.Actor{Kind: audit.ActorAnonymous, Name: username, IP: httpx.ClientIP(r)})
 	_ = s.audit.Record(ctx, audit.Event{Action: audit.SignInFailed, Target: username, Detail: map[string]any{"reason": reason}})
 }

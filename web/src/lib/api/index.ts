@@ -16,6 +16,7 @@ const page = (p: T.PageParams = {}) => ({ after: p.after, limit: p.limit });
 function proofHeader(p: T.FreshProof): string {
   if ("grant" in p) return "grant " + p.grant;
   if (p.totp_code) return "totp " + p.totp_code.replace(/\s/g, "");
+  if (p.recovery_code) return "recovery " + p.recovery_code.trim();
   if (p.passkey === undefined) return "";
   const bytes = new TextEncoder().encode(JSON.stringify(p.passkey));
   let bin = "";
@@ -45,18 +46,20 @@ export const api = {
 
   security: {
     get: () => request<T.Factors>("GET", "/api/security"),
-    beginTOTP: (name: string) => request<T.TOTPSetup>("POST", "/api/security/totp/begin", { body: { name } }),
+    // Adding or removing a factor, and new recovery codes, need a proof of a factor the account has (none for its first).
+    beginTOTP: (name: string, proof?: T.Proof) =>
+      request<T.TOTPSetup>("POST", "/api/security/totp/begin", { body: { name }, proof: proof && proofHeader(proof) }),
     confirmTOTP: (setup_id: string, code: string) =>
       request<T.TOTPFactor>("POST", "/api/security/totp/confirm", { body: { setup_id, code } }),
-    deleteTOTP: (id: number) => request("DELETE", `/api/security/totp/${id}`),
-    beginPasskey: () => request<T.PasskeyOptions>("POST", "/api/security/passkeys/begin"),
+    deleteTOTP: (id: number, proof?: T.Proof) => request("DELETE", `/api/security/totp/${id}`, { proof: proof && proofHeader(proof) }),
+    beginPasskey: (proof?: T.Proof) => request<T.PasskeyOptions>("POST", "/api/security/passkeys/begin", { proof: proof && proofHeader(proof) }),
     finishPasskey: (name: string, credential: unknown) =>
       request<T.Passkey>("POST", "/api/security/passkeys/finish", { body: { name, credential } }),
     /** Options for a fresh passkey check before a sensitive action. */
     assertPasskeyOptions: () => request<T.PasskeyOptions>("POST", "/api/security/passkeys/assert"),
-    deletePasskey: (id: number) => request("DELETE", `/api/security/passkeys/${id}`),
+    deletePasskey: (id: number, proof?: T.Proof) => request("DELETE", `/api/security/passkeys/${id}`, { proof: proof && proofHeader(proof) }),
     /** Replaces all recovery codes; the codes are shown once. */
-    recoveryCodes: () => request<{ codes: string[] }>("POST", "/api/security/recovery-codes"),
+    recoveryCodes: (proof?: T.Proof) => request<{ codes: string[] }>("POST", "/api/security/recovery-codes", { proof: proof && proofHeader(proof) }),
   },
 
   tokens: {

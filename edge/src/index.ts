@@ -40,6 +40,9 @@ export default {
     // reaches the server's own answer on the path.
     if (request.method === "GET" && new URL(request.url).pathname === CHECK_PATH) return check(request, env);
     if (request.method === "GET" && new URL(request.url).pathname === PROBE_PATH) return probe(request, env);
+    // The Worker keeps its own objects in the cache under /.telesphorepo-edge/ (access, pointers):
+    // a client never reads them, whatever the zone's cache would answer for the path.
+    if (new URL(request.url).pathname.startsWith("/.telesphorepo-edge/")) return new Response("Not Found", { status: 404 });
     if (request.method !== "GET" && request.method !== "HEAD") return forward(request);
     ctx.passThroughOnException();
     const override = parseOverride(request.headers);

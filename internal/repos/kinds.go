@@ -168,6 +168,11 @@ func (in ProxyInput) Apply(base *Proxy) (*Proxy, error) {
 	if in.Password != nil && p.Username != "" {
 		p.Password = *in.Password
 	}
+	// The stored password goes only to the origin it was given for: a new scheme or host needs it
+	// again, or a holder of the repo's settings could send it to a host of their own.
+	if base != nil && base.Password != "" && p.Password != "" && in.Password == nil && !sameOrigin(base.RemoteURL, p.RemoteURL) {
+		return nil, invalid("give the password again for the new address of the remote")
+	}
 	if err := checkCredential("username", p.Username, 256); err != nil {
 		return nil, err
 	}
@@ -585,4 +590,11 @@ func (s *Service) ProxyFailed(ctx context.Context, id int64, reason string) {
 	s.proxies[id] = &p
 	s.mu.Unlock()
 	_ = dbq.New(s.db.W).SetProxyError(ctx, dbq.SetProxyErrorParams{LastError: reason, LastErrorAt: now.Unix(), RepoID: id})
+}
+
+// sameOrigin reports whether two remote URLs have the same scheme, host and port.
+func sameOrigin(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	return errA == nil && errB == nil && strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }

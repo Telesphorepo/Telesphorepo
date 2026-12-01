@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/assets"
+	"github.com/Telesphorepo/Telesphorepo/internal/format"
 	"github.com/Telesphorepo/Telesphorepo/internal/version"
 )
 
@@ -31,11 +32,14 @@ func readPackageJSON(r io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, badTarball{"the file is not a gzipped tarball"}
 	}
-	tr := tar.NewReader(gz)
+	tr := format.NewBoundedTar(gz)
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			return nil, badTarball{"the tarball has no package/package.json"}
+		}
+		if errors.Is(err, format.ErrArchiveTooLarge) {
+			return nil, badTarball{err.Error()}
 		}
 		if err != nil {
 			return nil, badTarball{"the tarball is damaged or cut short"}

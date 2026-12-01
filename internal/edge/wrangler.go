@@ -95,9 +95,7 @@ func (m *mod) wrangler(s *settings.Snapshot, bundled bool) ([]byte, error) {
 		},
 		"triggers": map[string]any{"crons": []string{gapCron}},
 		"vars":     map[string]string{"PREFIX": storage.S3Prefix.Get(s)},
-		// Workers Logs: the runs of the fetch, the cron and the queue, with their console output,
-		// in the Cloudflare dashboard.
-		"observability": map[string]any{"enabled": true},
+		"observability": observability,
 	}
 	if bundled {
 		cfg["main"] = "dist/index.js"
@@ -166,3 +164,8 @@ func (m *mod) routePatterns(s *settings.Snapshot, host string) ([]string, []stri
 	}
 	return routes, domains
 }
+
+// observability turns on Workers Logs (the console output of the fetch, the cron and the queue in
+// the Cloudflare dashboard) without its invocation logs: those keep each request with its URL,
+// and the query string of a signed download link holds its signature.
+var observability = map[string]any{"enabled": true, "logs": map[string]any{"enabled": true, "invocation_logs": false}}

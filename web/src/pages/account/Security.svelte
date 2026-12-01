@@ -12,7 +12,9 @@
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import { auth } from "$lib/auth.svelte";
-  import { api, errorMessage, type Passkey, type TOTPFactor, type TOTPSetup } from "$lib/api";
+  import { api, errorMessage, type Passkey, type Proof, type SecondFactorMethod, type TOTPFactor, type TOTPSetup } from "$lib/api";
+  import * as Dialog from "$lib/components/ui/dialog";
+  import SecondFactorForm from "$lib/components/SecondFactorForm.svelte";
   import { Resource, type TableSource } from "$lib/load.svelte";
   import { createPasskey, passkeysSupported } from "$lib/webauthn";
   import { Button } from "$lib/components/ui/button";
@@ -60,6 +62,33 @@
   const canPasskey = passkeysSupported();
   // Without a second step, the section that adds one is the first thing on the page.
   const needsSecondStep = $derived(!!factors.data && count === 0);
+
+  // --- proving a factor: an account that has one proves it before it adds or removes one, or
+  // makes new recovery codes, so a password alone never replaces it. A recovery code counts. ---
+  const proofMethods = $derived.by(() => {
+    const m: SecondFactorMethod[] = [];
+    if (apps.length) m.push("totp");
+    if (passkeys.length) m.push("passkey");
+    if (left > 0) m.push("recovery");
+    return m;
+  });
+  let proving = $state<{ label: string; run: (p: Proof) => Promise<unknown> } | null>(null);
+  let proofOpen = $state(false);
+  /** Runs run with a proof of a factor: at once for an account with none, else after the proof dialog. */
+  function withProof(label: string, run: (p?: Proof) => Promise<unknown>) {
+    if (count === 0) {
+      run().catch((e) => toast.error(errorMessage(e)));
+      return;
+    }
+    proving = { label, run };
+    // Open after a dialog that is closing has closed.
+    setTimeout(() => (proofOpen = true), 0);
+  }
+  async function proven(p: Proof) {
+    if (!proving) return;
+    await proving.run(p);
+    proofOpen = false;
+  }
 
   /** Reloads the factors and the user, which lifts the setup-only limit after the first method. */
   async function changed() {
@@ -121,10 +150,12 @@
     totpNameOpen = true;
   }
 
-  async function beginTOTP() {
-    setup = await api.security.beginTOTP(totpName.trim());
-    // Open the second dialog after the first has closed.
-    setTimeout(() => (totpScanOpen = true), 0);
+  function beginTOTP() {
+    withProof("Continue", async (p) => {
+      setup = await api.security.beginTOTP(totpName.trim(), p);
+      // Open the second dialog after the first has closed.
+      setTimeout(() => (totpScanOpen = true), 0);
+    });
   }
 
   async function confirmTOTP() {
@@ -144,12 +175,14 @@
     passkeyOpen = true;
   }
 
-  async function addPasskey() {
+  function addPasskey() {
     const name = passkeyName.trim();
-    const credential = await createPasskey(await api.security.beginPasskey());
-    await api.security.finishPasskey(name, credential);
-    toast.success(`Added the passkey ${name}`);
-    await changed();
+    withProof("Add passkey", async (p) => {
+      const credential = await createPasskey(await api.security.beginPasskey(p));
+      await api.security.finishPasskey(name, credential);
+      toast.success(`Added the passkey ${name}`);
+      await changed();
+    });
   }
 
   // --- removing a method ---
@@ -169,13 +202,15 @@
     return out;
   });
 
-  async function remove() {
+  function remove() {
     if (!removal) return;
     const { kind, item } = removal;
-    if (kind === "totp") await api.security.deleteTOTP(item.id);
-    else await api.security.deletePasskey(item.id);
-    toast.success(`Removed the ${kind === "totp" ? "authenticator app" : "passkey"} ${item.name}`);
-    await changed();
+    withProof(kind === "totp" ? "Remove app" : "Remove passkey", async (p) => {
+      if (kind === "totp") await api.security.deleteTOTP(item.id, p);
+      else await api.security.deletePasskey(item.id, p);
+      toast.success(`Removed the ${kind === "totp" ? "authenticator app" : "passkey"} ${item.name}`);
+      await changed();
+    });
   }
 
   // --- recovery codes ---
@@ -183,18 +218,18 @@
   let recoveryOpen = $state(false);
   let generating = $state(false);
 
-  async function generate() {
-    generating = true;
-    try {
-      const r = await api.security.recoveryCodes();
-      codes = r.codes;
-      toast.success("Generated new recovery codes");
-      await factors.reload();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      generating = false;
-    }
+  function generate() {
+    withProof("Generate codes", async (p) => {
+      generating = true;
+      try {
+        const r = await api.security.recoveryCodes(p);
+        codes = r.codes;
+        toast.success("Generated new recovery codes");
+        await factors.reload();
+      } finally {
+        generating = false;
+      }
+    });
   }
 </script>
 
@@ -395,3 +430,15 @@
   changes={["Makes 10 new codes the only valid ones", "Every unused code you have now stops working"]}
   onConfirm={generate}
 />
+
+<Dialog.Root bind:open={proofOpen}>
+  <Dialog.Content class="sm:max-w-lg">
+    <Dialog.Header>
+      <Dialog.Title>Confirm it is you</Dialog.Title>
+      <Dialog.Description>Changing your second step needs one of the steps you have now.</Dialog.Description>
+    </Dialog.Header>
+    {#if proving}
+      <SecondFactorForm methods={proofMethods} actionLabel={proving.label} passkeyOptions={api.security.assertPasskeyOptions} onProof={proven} />
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>

@@ -268,6 +268,14 @@ func (m *Mux) enforce(p Policy, h Handler) http.HandlerFunc {
 			}
 			c.Proof = proof
 		}
+		if p.FactorProof {
+			proof, err := m.auth.CheckFactorProof(r.Context(), c.P, r.Header.Get(auth.ProofHeader))
+			if err != nil {
+				fail(proofRefusal(w, err))
+				return
+			}
+			c.Proof = proof
+		}
 		if needs := p.needs(); (len(needs) > 0 || p.SomeRepo != "") && (c.P == nil || !c.P.Perms.HasAny(needs...)) {
 			refused := access.Refuse(http.StatusForbidden, "permission", p.permMessage())
 			if p.SomeRepo == "" {

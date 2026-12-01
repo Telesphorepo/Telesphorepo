@@ -35,21 +35,23 @@ import (
 //	POST   /api/security/recovery-codes      → {codes}
 //
 // The /api/security routes need a UI session of a local account (route.Setup): a session
-// without the second factor it needs reaches them, to set the factor up.
+// without the second factor it needs reaches them, to set the factor up. Adding or removing a
+// factor and making new recovery codes needs, once the account has a factor, a proof of it
+// (route.SetupFactor): a password alone never replaces a second factor.
 func (a *API) registerSecurity(mux *route.Router) {
 	mux.Handle("POST /api/auth/login", route.Public, a.loginPassword)
 	mux.Handle("POST /api/auth/login/passkey", route.Public, a.loginPasskey)
 	mux.Handle("POST /api/auth/login/second", route.Public, a.loginSecondFactor)
 
 	mux.Handle("GET /api/security", route.Setup, a.getSecurity)
-	mux.Handle("POST /api/security/totp/begin", route.Setup, a.beginTOTP)
+	mux.Handle("POST /api/security/totp/begin", route.SetupFactor, a.beginTOTP)
 	mux.Handle("POST /api/security/totp/confirm", route.Setup, a.confirmTOTP)
-	mux.Handle("DELETE /api/security/totp/{id}", route.Setup, a.deleteTOTP)
-	mux.Handle("POST /api/security/passkeys/begin", route.Setup, a.beginPasskeyRegistration)
+	mux.Handle("DELETE /api/security/totp/{id}", route.SetupFactor, a.deleteTOTP)
+	mux.Handle("POST /api/security/passkeys/begin", route.SetupFactor, a.beginPasskeyRegistration)
 	mux.Handle("POST /api/security/passkeys/finish", route.Setup, a.finishPasskeyRegistration)
 	mux.Handle("POST /api/security/passkeys/assert", route.Setup, a.beginPasskeyAssertion)
-	mux.Handle("DELETE /api/security/passkeys/{id}", route.Setup, a.deletePasskey)
-	mux.Handle("POST /api/security/recovery-codes", route.Setup, a.generateRecoveryCodes)
+	mux.Handle("DELETE /api/security/passkeys/{id}", route.SetupFactor, a.deletePasskey)
+	mux.Handle("POST /api/security/recovery-codes", route.SetupFactor, a.generateRecoveryCodes)
 }
 
 // sessionAnswer is the answer of a finished sign-in step: {session: SessionView}.

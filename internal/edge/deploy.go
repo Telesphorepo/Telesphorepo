@@ -943,7 +943,7 @@ func moduleType(name string) string {
 }
 
 // metadata is the metadata part of the upload: the main module, the compatibility date, the
-// bindings (HOME and R2_<HINT>, COPY, PREFIX) and observability on.
+// bindings (HOME and R2_<HINT>, COPY, PREFIX) and observability (observability).
 func (r *deployRun) metadata() map[string]any {
 	r2 := func(name, bucket string) map[string]any {
 		b := map[string]any{"type": "r2_bucket", "name": name, "bucket_name": bucket}
@@ -963,7 +963,7 @@ func (r *deployRun) metadata() map[string]any {
 		"main_module":        mainModule,
 		"compatibility_date": r.p.Compat,
 		"bindings":           bindings,
-		"observability":      map[string]any{"enabled": true},
+		"observability":      observability,
 	}
 }
 

@@ -168,7 +168,11 @@ func (s *nativeServer) signIn(t *testing.T, u *totpUser) http.CookieJar {
 			SetupID    string `json:"setup_id"`
 			OTPAuthURL string `json:"otpauth_url"`
 		}
-		s.mustAPI(t, jar, "", http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("factor %d", i+1)}, &setup)
+		proof := "" // the first factor needs none; each after it a proof of one added before
+		if i > 0 {
+			proof = "totp " + u.freshCode(t)
+		}
+		s.mustAPI(t, jar, proof, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("factor %d", i+1)}, &setup)
 		key, err := otp.NewKeyFromURL(setup.OTPAuthURL)
 		if err != nil {
 			t.Fatalf("otpauth_url %q of the TOTP setup: %v", setup.OTPAuthURL, err)

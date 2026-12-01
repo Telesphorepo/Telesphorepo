@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -560,6 +561,23 @@ func (a *API) updateRepo(w http.ResponseWriter, r *http.Request, c *route.Call) 
 		Fields      map[string]json.RawMessage `json:"fields"` // module field values to change
 	}
 	if !a.kit.Decode(w, r, &in) {
+		return
+	}
+	// What reaches beyond this repo needs a server permission, not the repo's settings: the address
+	// of a proxy's remote (the server fetches it, and serves what it answers) and a field such as
+	// the signing key.
+	if in.Proxy != nil && in.Proxy.RemoteURL != nil && !c.P.Perms.Has(perm.RepositoriesAll) {
+		if px, ok := a.repos.Proxy(c.Repo.ID); !ok || px.RemoteURL != strings.TrimSpace(*in.Proxy.RemoteURL) {
+			httpx.Error(w, r, http.StatusForbidden, "permission required to change the address of the remote: "+perm.Current().Label(perm.RepositoriesAll))
+			return
+		}
+	}
+	for name, raw := range in.Fields {
+		need := a.repos.FieldPerm(name)
+		if need == "" || c.P.Perms.Has(need) || bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(c.Repo.Fields[name])) {
+			continue
+		}
+		httpx.Error(w, r, http.StatusForbidden, "permission required to change "+name+": "+perm.Current().Label(need))
 		return
 	}
 	repo, err := a.repos.Update(r.Context(), c.Repo.Name, repos.Patch{Description: in.Description, Config: in.Config, Proxy: in.Proxy, Fields: in.Fields})

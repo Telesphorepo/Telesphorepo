@@ -55,12 +55,12 @@ type Uploads struct {
 	set settings.Provider
 
 	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	locks map[string]*uploadLock
 }
 
 // NewUploads returns the upload sessions.
 func NewUploads(d *db.DB, set settings.Provider) *Uploads {
-	return &Uploads{db: d, set: set, locks: map[string]*sync.Mutex{}}
+	return &Uploads{db: d, set: set, locks: map[string]*uploadLock{}}
 }
 
 func (u *Uploads) dir() string { return filepath.Join(u.set().TmpDir(), "uploads") }
@@ -109,23 +109,32 @@ func (u *Uploads) saveHasher(id string, h *blobs.Hasher) error {
 	return nil
 }
 
-// lock serializes the calls of one upload.
+// uploadLock is the lock of one upload and the number of calls that hold or wait for it.
+type uploadLock struct {
+	sync.Mutex
+	n int
+}
+
+// lock serializes the calls of one upload. The entry goes when its last call unlocks, so an id
+// that names no upload (any publisher can send one) leaves nothing behind.
 func (u *Uploads) lock(id string) func() {
 	u.mu.Lock()
 	m := u.locks[id]
 	if m == nil {
-		m = &sync.Mutex{}
+		m = &uploadLock{}
 		u.locks[id] = m
 	}
+	m.n++
 	u.mu.Unlock()
 	m.Lock()
-	return m.Unlock
-}
-
-func (u *Uploads) forget(id string) {
-	u.mu.Lock()
-	delete(u.locks, id)
-	u.mu.Unlock()
+	return func() {
+		m.Unlock()
+		u.mu.Lock()
+		if m.n--; m.n == 0 {
+			delete(u.locks, id)
+		}
+		u.mu.Unlock()
+	}
 }
 
 // UploadOwner returns the user and the publish session of p in repo: a core bearer token counts with
@@ -358,7 +367,6 @@ func (u *Uploads) end(ctx context.Context, id string) error {
 	if err := dbq.New(u.db.W).DeleteUploadSession(context.WithoutCancel(ctx), id); err != nil {
 		return err
 	}
-	u.forget(id)
 	os.Remove(u.hashFile(id))
 	return nil
 }
@@ -377,7 +385,6 @@ func (u *Uploads) drop(ctx context.Context, id string) error {
 	if err := dbq.New(u.db.W).DeleteUploadSession(ctx, id); err != nil {
 		return err
 	}
-	u.forget(id)
 	if err := os.Remove(u.hashFile(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -450,7 +457,6 @@ func (u *Uploads) sweep(ctx context.Context) error {
 			if errors.Is(err, os.ErrNotExist) {
 				err = nil
 			}
-			u.forget(id)
 		}
 		unlock()
 		if err != nil {

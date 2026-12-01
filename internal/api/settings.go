@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/auth"
 	"github.com/Telesphorepo/Telesphorepo/internal/httpx"
@@ -128,6 +129,21 @@ func (a *API) patchSettings(w http.ResponseWriter, r *http.Request, c *route.Cal
 			return
 		}
 	}
+	// A group whose settings give server permissions (the SSO permission map) changes only for a
+	// person who holds every permission it will give.
+	seen := map[*settings.Group]bool{}
+	for k := range patch {
+		def := a.settings.Def(k)
+		if def == nil || seen[def.Group()] || def.Group().Grants == nil {
+			continue
+		}
+		g := def.Group()
+		seen[g] = true
+		if missing := g.Grants(a.settings.Current(), patch).Minus(p.Perms.Of(perm.ScopeServer)); !missing.Empty() {
+			httpx.Error(w, r, http.StatusForbidden, "this change gives server permissions you do not hold: "+labels(missing))
+			return
+		}
+	}
 	applied, err := a.settings.Patch(r.Context(), patch, p.UserID)
 	if err != nil {
 		a.settingsError(w, r, err)
@@ -172,4 +188,13 @@ func (a *API) testSettings(w http.ResponseWriter, r *http.Request, c *route.Call
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// labels names the permissions of s: "All repositories, People".
+func labels(s perm.Set) string {
+	var out []string
+	for _, id := range s.IDs() {
+		out = append(out, perm.Current().Label(id))
+	}
+	return strings.Join(out, ", ")
 }
