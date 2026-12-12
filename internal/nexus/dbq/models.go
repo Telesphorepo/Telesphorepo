@@ -30,6 +30,12 @@ type NexusSourceRepo struct {
 	TargetRepoID int64
 }
 
+type NexusSourceSchedule struct {
+	SourceID            int64
+	SyncIntervalSeconds int64
+	NextSyncAt          int64
+}
+
 type NexusSwitchOver struct {
 	SourceID   int64
 	SourceRepo string

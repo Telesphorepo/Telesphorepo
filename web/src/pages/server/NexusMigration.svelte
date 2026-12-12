@@ -1,13 +1,13 @@
 <!--
-  Nexus migration (Nexus migration permission): Nexus servers whose repositories this server copies and keeps
-  in sync until you switch over, plus post-migration Nexus URL redirects (/repository/<name>/...
-  download rewrites, independent of migrated servers). Add a server here; its page chooses the
-  repositories, shows the syncs and switches over.
+  Nexus migration (Nexus migration permission): Nexus servers whose repositories this server copies
+  and keeps in sync until you switch over. Add a server here; its page chooses the repositories,
+  sets its sync schedule, shows the syncs and switches over. Post-migration Nexus URL redirects
+  live on Settings › Domains.
 -->
 <script lang="ts">
   import type { PageProps } from "$lib/router.svelte";
   import { href, navigate } from "$lib/router.svelte";
-  import { api, type NexusSource, type Settings, type SettingsMoveStarted } from "$lib/api";
+  import { api, type NexusSource } from "$lib/api";
   import { Keyset, Resource, type TableSource } from "$lib/load.svelte";
   import { Live } from "$lib/live.svelte";
   import LiveStatus from "$lib/components/LiveStatus.svelte";
@@ -15,16 +15,12 @@
   import { Input } from "$lib/components/ui/input";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import Section from "$lib/components/Section.svelte";
-  import FormPage from "$lib/components/FormPage.svelte";
   import SourceGrid from "$lib/components/SourceGrid.svelte";
   import ItemCard from "$lib/components/ItemCard.svelte";
   import CompactEmpty from "$lib/components/CompactEmpty.svelte";
   import StatusBadge from "$lib/components/StatusBadge.svelte";
   import RelativeTime from "$lib/components/RelativeTime.svelte";
   import FormField from "$lib/components/FormField.svelte";
-  import ErrorState from "$lib/components/ErrorState.svelte";
-  import Loading from "$lib/components/Loading.svelte";
-  import SettingsGroupForm from "$lib/components/SettingsGroupForm.svelte";
   import { count } from "$lib/words";
   import { progressLine, sourceStatus } from "./nexus/words";
   import ShortFormDialog from "$lib/components/ShortFormDialog.svelte";
@@ -39,23 +35,6 @@
   const redirectGroup = $derived(settings.data?.groups.find((g) => g.id === "nexus_redirects"));
   const redirectsOn = $derived(Boolean(redirectGroup?.settings.find((s) => s.key === "nexus.redirects")?.value));
   const open = (s: NexusSource) => href(`/settings/nexus/${s.id}`);
-
-  const redirectFields = {
-    "nexus.redirects": {
-      label: "Serve /repository/<name>/... download URLs",
-      help: "Rewrites GET and HEAD requests for /repository/<name>/... to the matching repository (or repository redirect) on this server. Write requests answer 405.",
-    },
-    "nexus.redirect_domains": {
-      label: "Additional Nexus domains",
-      help: "Old Nexus hostnames (for example nexus1.example.com) that also answer for /repository/<name>/... downloads once DNS and your reverse proxy point here.",
-      placeholder: "nexus.example.com",
-    },
-  };
-
-  function savedRedirects(result: Settings | SettingsMoveStarted) {
-    if (!("move" in result)) settings.data = result;
-    else settings.reload();
-  }
 
   // While a source syncs, the progress line of its card follows the sync.
   const syncing = $derived(sources.items.some((s) => s.status === "syncing"));
@@ -122,6 +101,8 @@
         <p class="truncate tabular-nums" title={progressLine(s.last_sync)}>{progressLine(s.last_sync)}</p>
       {:else if s.next_sync_at}
         <p>Next check <RelativeTime at={s.next_sync_at} /></p>
+      {:else if s.state === "mirroring" && s.repo_count > 0 && s.sync_interval === 0}
+        <p>Manual sync only</p>
       {/if}
     </ItemCard>
   {/snippet}
@@ -136,28 +117,23 @@
 </SourceGrid>
 </Section>
 
-{#if settings.loading && !settings.data}
-  <Loading rows={3} />
-{:else if settings.error && !settings.data}
-  <ErrorState error={settings.error} onRetry={settings.reload} />
-{:else if redirectGroup}
-  <FormPage>
-    <SettingsGroupForm
-      settings={redirectGroup.settings}
-      label="Nexus URL redirects"
-      sections={[
-        {
-          title: "Nexus URL redirects",
-          description:
-            "After you migrate from Nexus, keep serving downloads indefinitely for builds that still request /repository/<name>/.... Works independently of the Nexus servers above, supports repository redirects, and is read-only — publishing always uses this server's own addresses.",
-          keys: ["nexus.redirects", "nexus.redirect_domains"],
-        },
-      ]}
-      visible={(s, draft) => s.key !== "nexus.redirect_domains" || Boolean(draft["nexus.redirects"] ?? redirectsOn) || (Array.isArray(s.value) && s.value.length > 0)}
-      fields={redirectFields}
-      onSaved={savedRedirects}
-    />
-  </FormPage>
+{#if redirectGroup}
+  <Section
+    title="Nexus URL redirects"
+    description="Keep serving read-only downloads for builds that still request /repository/<name>/... after migration."
+  >
+    {#snippet actions()}
+      <StatusBadge tone={redirectsOn ? "success" : "neutral"}>{redirectsOn ? "On" : "Off"}</StatusBadge>
+      <Button variant="outline" size="sm" href={href("/settings/domains")}>Manage in Domains</Button>
+    {/snippet}
+    <p class="text-meta text-muted-foreground">
+      {#if redirectsOn}
+        Requests for <code class="font-mono text-xs">/repository/&lt;name&gt;/…</code> on the canonical address (or redirected from any alias domain) are served from the matching repository or repository redirect.
+      {:else}
+        Turn on Nexus URL redirects in Domains to serve legacy <code class="font-mono text-xs">/repository/&lt;name&gt;/…</code> download paths while clients migrate.
+      {/if}
+    </p>
+  </Section>
 {/if}
 
 <ShortFormDialog

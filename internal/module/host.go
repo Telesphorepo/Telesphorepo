@@ -57,9 +57,18 @@ type Kernel struct {
 	// repo name, the lines of repo_domains without those whose domain is a host of the server
 	// itself. Set before the server serves; call it at runtime, not in Init. Do not change the map.
 	RepoDomains func(s *settings.Snapshot) map[string]string
-	// HostConflict reports why host cannot be claimed by a module's HostHandler in settings s
-	// (because it is an address of the server itself or a repository domain), or "" when free.
-	HostConflict func(s *settings.Snapshot, host string) string
+	// ServiceHosts returns the active module service hosts for settings s (e.g. Docker upload host,
+	// IP probe hosts), in registration order, for the Domains overview (GET /api/domains).
+	ServiceHosts func(s *settings.Snapshot) []ServiceHost
+}
+
+// ServiceHost is one active host registered by a module via Extender.Host, as shown on the
+// Domains overview.
+type ServiceHost struct {
+	Host   string `json:"host"`
+	Label  string `json:"label"`
+	Detail string `json:"detail"`
+	Page   string `json:"page"`
 }
 
 // Host is what a module may use at runtime: the kernel services, a log tagged with the module

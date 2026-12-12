@@ -102,17 +102,20 @@ and under its root prefixes. Any other path, or a prefix two modules claim, pani
 Every route under `/api/`, and every route that accepts a UI session, is wrapped in
 `http.CrossOriginProtection`. `Mux.RepoRooted` notes the formats a repo domain can serve.
 
-**Hosts and repo domains.** The handler chain is the version header, the client address, the
-access log, the host check (`internal/server/hosts.go`), then the route table, so the access log
-records a refused request too. The host check reads `r.Host` (never `X-Forwarded-Host`) against
-the settings snapshot, so it costs a map lookup. A host of `repo_domains` is served in repo-domain
-mode, unless it is the base URL host, a module host or a loopback name: such a line never takes
-the host over, wherever it came from (`TR_REPO_DOMAINS` or a later change of `base_url` can make
-one that a save would refuse); the server answers as itself and warns. Next come own hosts (base
-URL host, module hosts, loopback names) and `GET`/`HEAD` `/healthz`, then active module host
-handlers (`module.Extender.HostHandler`, excluded if shadowed by an own host or `repo_domains`,
-with conflict checks via `Kernel.HostConflict`), then open mode when `base_url` is empty (setup
-needs it), and anything else is 421.
+**Hosts, aliases and repo domains.** The handler chain is the version header, the client address,
+the access log, the host check (`internal/server/hosts.go`), then the route table, so the access
+log records a refused request too. The host check reads `r.Host` (never `X-Forwarded-Host`) against
+the settings snapshot, so it costs a map lookup. Precedence: a host of `repo_domains` is served in
+repo-domain mode, unless it is the base URL host, a module service host (`module.Extender.Host`
+registering `module.HostSpec`) or a loopback name: such a line never takes the host over, wherever
+it came from (`TR_REPO_DOMAINS` or a later change of `base_url` can make one that a save would
+refuse); the server answers as itself and warns. Next come own hosts (base URL host, module service
+hosts, loopback names) and `GET`/`HEAD` `/healthz`, then `alias_domains` (when `base_url` is set,
+unless shadowed by an own host or `repo_domains`, answering `308 Permanent Redirect` to
+`<base_url><r.URL.RequestURI()>` on `GET`/`HEAD` and `405` on writes), then open mode when
+`base_url` is empty (setup needs it), and anything else is `421`. `GET /api/domains`
+(`internal/api/domains.go`) reports the canonical host, alias domains, repo domains and module
+service hosts (`Kernel.ServiceHosts`) for the Domains page.
 
 Repo-domain mode only reads (405 otherwise). A path `P` becomes `/<format>/<repo>P` on the same
 route and policy with its escaping kept, so `httpx.RepoPath` checks it as on the base URL. Its
@@ -409,10 +412,11 @@ for a setting with no default, `Def.Empty`, the meaning of an empty value ("Tele
 empty server name). A setting whose empty value means something states it there.
 
 **Groups.** Each module owns its settings groups and registers them with `Extender.Settings`; the
-`settings` package holds no feature rules and declares only the `general` group
-(`internal/settings/general.go`). A `settings.Group` names the server permission that reads and
-edits all its keys, the UI page that edits it, its definitions (`settings.Def`, with defaults and
-per-key validation) and owner hooks:
+`settings` package holds no feature rules and declares the core groups (`general`, `domains`,
+`sessions`, `storage_limits`, `tls` in `internal/settings/general.go`). Every `settings.Group`
+names the server permission that reads and edits all its keys, the UI page (`Page`) that owns it
+(`""` for `General`), its definitions (`settings.Def`, with defaults and per-key validation) and
+owner hooks:
 
 - `Validate(draft, mode)`: rules across keys. Runs at startup on stored values and the environment
   (`ModeStartup`) and on every PATCH and test (`ModeChange`). A stored secret that does not decrypt
@@ -421,8 +425,8 @@ per-key validation) and owner hooks:
 - `Apply(ctx, call)`: runs before a PATCH of the group saves. It may take the change over: hold
   keys back and answer the PATCH itself (the storage module answers 202 with the move).
 - `Service.AddCheck(group, fn)`: a check of a change that needs services outside the owner (the
-  server checks the repos of `repo_domains`). Runs after `Validate` on every PATCH and test, never
-  at startup.
+  server checks `domains`: `alias_domains` and `repo_domains`). Runs after `Validate` on every
+  PATCH and test, never at startup.
 
 Services read a typed handle (`settings.Key[T]`) or a `settings.View` computed once per snapshot.
 Each module's `Register` names its groups (e.g. `internal/move/module.go`,
@@ -447,15 +451,17 @@ Each module's `Register` names its groups (e.g. `internal/move/module.go`,
   like a PATCH, under the writer lock and only while the key holds its default, so a later sign-in
   from another address changes nothing; the audit event names that person and `via: "first
   sign-in"`. A single sign-on sign-in does not set it. The web UI then offers the browser's address
-  when it differs (see **Web UI**). Once set, a request to another host gets 421 (see **Hosts and
-  repo domains**).
-- **Repo domains.** `repo_domains` lists `<domain>=<repo>` lines; a domain must be a DNS name of
-  two or more labels, once. The server's check refuses a domain the server answers for itself
-  (base URL host, a module host, a loopback name) and, for each line the change adds or repoints, a
-  repo that does not exist (a redirect name counts) or whose format has no GET route under
-  `/<format>/{repo}/` (Docker: `/v2/`). Unchanged lines are not checked again, so a deleted repo
-  does not block other general settings; its domain answers 404. `settings.DomainsOf(snapshot)` is
-  the map domain → repo name.
+  when it differs (see **Web UI**). Once set, a request to another host gets 421 (see **Hosts,
+  aliases and repo domains**).
+- **Alias and repo domains.** `alias_domains` lists redirect hostnames (DNS names of two or more
+  labels, once) that `308`-redirect reads to `base_url`; saving any alias requires `base_url`.
+  `repo_domains` lists `<domain>=<repo>` lines with the same host rule. The server's check on the
+  `domains` group refuses collisions across `base_url`, module service hosts, loopback names,
+  `alias_domains` and `repo_domains`, and, for each `repo_domains` line the change adds or
+  repoints, refuses a repo that does not exist (a redirect name counts) or whose format is not
+  repo-rooted (`Mux.RepoRooted`). Unchanged lines are not checked again, so a deleted repo does not
+  block other domain changes; its domain answers 404. `settings.AliasesOf(snapshot)` and
+  `settings.DomainsOf(snapshot)` return the parsed sets/maps.
 - **Storage rules.** An empty `s3.endpoint` means AWS (so the region is required); an endpoint
   without a region signs for `auto` (R2, SeaweedFS). A PATCH that changes where the blobs are runs the storage probe first; nothing is
   saved if it fails, and a change while a move runs is 409. When the new settings address another
@@ -1964,11 +1970,12 @@ is read only through its REST API (`internal/nexus/client.go`). The API types ar
 `checked` of the last complete walk) exists because Nexus gives no total count, and the UI
 estimates progress from it.
 
-- **Status.** The server derives a source's `status` and `next_sync_at` (`last_sync_at` plus
-  `nexus.sync_interval`). A page of sources or syncs reads the newest syncs, their repos' sums
-  and merges, the mapped repos and the switch-overs in one query each for the whole page (JSON
-  arrays of ids); a source's page reads its targets, their rehearsals, moving repos, newest merges
-  and group members the same way.
+- **Status.** The server derives a source's `status` and `next_sync_at` (`last_sync_at` plus the
+  source's `sync_interval`, or null when `sync_interval` is `0` / manual only; stored in
+  `nexus_source_schedules` with default 15 minutes and minimum 60 seconds). A page of sources or
+  syncs reads the newest syncs, their repos' sums and merges, the mapped repos, schedules and the
+  switch-overs in one query each for the whole page (JSON arrays of ids); a source's page reads its
+  targets, their rehearsals, moving repos, newest merges and group members the same way.
 - **Planning hook.** An `Importer` may have `Plan` (`internal/format/importer.go`): the config
   and field values of the target, the `Questions` the UI asks, the `Facts` it shows, and
   `Prepare`, run before the repo save. The save checks every plan before it creates any repo.
@@ -2039,8 +2046,9 @@ estimates progress from it.
   repo (`?repo=`) are one range of `nexus_sync_log_repo`, so a page costs a page.
 - **Retention.** A new sync deletes its source's syncs after the newest 100. The switch-over
   syncs stay.
-- **Scheduler.** It reads `nexus.sync_interval` live and starts a sync for each due mirroring
-  source with a mapping.
+- **Scheduler.** Each tick reads mirroring sources with `sync_interval > 0` (`nexus_source_schedules_due`
+  partial index) and starts a sync for each source whose `last_sync_at + sync_interval` is due and
+  that has a mapping.
 - **Sync end.** A sync is `done` when every repo finishes, also when some files failed (they are
   in the failure list), and `failed` when a whole repo failed. A shutdown leaves it `running`; it
   continues from the last saved page at the next start.
@@ -2055,17 +2063,16 @@ estimates progress from it.
   `nexus_error`) while returning each mapped repo with its recorded kind (`hosted`, `proxy`,
   `group`). Groups and proxies need no switch-over: they serve from this server already.
 - **URL redirects.** Post-migration read-only compatibility for Nexus 3 download URLs
-  (`internal/nexus/redirect.go`), independent of `nexus_sources`. Off by default (`nexus.redirects`).
-  When on, `GET` and `HEAD` to `/repository/<name>/<rest>` (on the server's own host or any
-  hostname in `nexus.redirect_domains`, served through `module.Extender.HostHandler`) resolve
-  `<name>` through `Repos.ByName` (supporting repository redirects; refusing non-repo-rooted
+  (`internal/nexus/redirect.go`), independent of `nexus_sources`. Off by default (`nexus.redirects`,
+  configured on `/settings/domains`). When on, `GET` and `HEAD` to `/repository/<name>/<rest>`
+  resolve `<name>` through `Repos.ByName` (supporting repository redirects; refusing non-repo-rooted
   formats such as Docker with 404), rewrite internally to `/<format>/<name>/<rest>` preserving
   `RawPath` (scoped npm `%2f`), set `route.WithRepoBase` so format documents keep download URLs
   under `/repository/<name>` on the client's host, rewrite relative `/<format>/<repo>/` `Location`
   headers back to `/repository/<name>/`, and dispatch through the route table so format policies
-  and access checks apply identically. Extra Nexus domains mark the request with
-  `route.WithRepoDomain` (no UI session cookie) and answer 404 for non-`/repository/` paths. Any
-  method other than `GET` or `HEAD` answers 405 (`Allow: GET, HEAD`): publishing always uses
+  and access checks apply identically. Requests arriving on a former Nexus hostname added to
+  `alias_domains` `308`-redirect to the canonical host first and are then handled here. Any method
+  other than `GET` or `HEAD` answers 405 (`Allow: GET, HEAD`): publishing always uses
   Telesphorepo's own addresses.
 - **Rehearsal repositories.** `POST .../repos/{repo}/rehearsal` creates `<target>-rehearsal`, a
   private hosted repo like the target, where its publishers try their builds before the
@@ -2880,7 +2887,7 @@ the UI meets the server and the rules that need a reason.
   setup-only session) opened the app at an origin that is not `base_url`. **Use <origin>** saves
   `base_url`; **Keep** hides it for that origin in this browser (`localStorage`). It never shows
   under the Vite dev server, at a loopback origin, or when `TR_BASE_URL` sets `base_url`. It reads
-  `GET /api/settings` at sign-in and after the person leaves Settings › General.
+  `GET /api/settings` at sign-in and after the person leaves Settings › Domains.
 - **Cost follows the page.** Every list asks the server for a page by keyset (a text the name
   holds, a filter, the next page as its end comes into view) and never filters, sorts or counts a whole set
   in the browser. Counts come from the server's counters or are bounded ("10,000+"); a count of
@@ -3234,10 +3241,10 @@ job (`E2E_GITHUB_ACTIONS` set), where a real identity token exists.
 engine: it starts the server binary of `E2E_SERVER_BIN`, installs the CLI with `install.sh` into a
 new `HOME`, and runs setup and publish for a Maven project and a raw project. Agents never run it.
 
-`TestNexus` starts one Nexus and one server, with `TR_NEXUS_SYNC_INTERVAL=12h` so no scheduled sync
-changes the counters. Its subtests (each format, the switch-over, the gradual moves, the merges) run
-at once, each with Nexus repos and a source of its own; the Nexus settings they share (anonymous
-read, the Docker Bearer Token Realm) are set before they start.
+`TestNexus` starts one Nexus and one server, creating each source with a 12h `sync_interval` so no
+scheduled sync changes the counters. Its subtests (each format, the switch-over, the gradual moves,
+the merges) run at once, each with Nexus repos and a source of its own; the Nexus settings they
+share (anonymous read, the Docker Bearer Token Realm) are set before they start.
 
 `TestScale` (`e2e/scale_test.go`) needs no container engine and refuses to start while containers
 labelled `telesphorepo.e2e` or `telesphorepo-server` processes run. It makes two data folders with

@@ -8,6 +8,7 @@
 <script lang="ts">
   import { toast } from "svelte-sonner";
   import { api, type Repo, type Setting } from "$lib/api";
+  import { formats } from "$lib/formats/registry.svelte";
   import { Resource, type TableSource } from "$lib/load.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -28,6 +29,7 @@
   const lines = $derived(((setting?.value as string[] | null) ?? []).filter(Boolean));
   const mine = $derived(lines.filter((l) => l.split("=")[1] === repo.name).map((l) => l.split("=")[0]));
   const canEdit = $derived(!!setting && !setting.locked);
+  const eligible = $derived(formats.get(repo.format)?.repo_rooted ?? true);
 
   const source: TableSource<string> = {
     get items() {
@@ -70,7 +72,7 @@
   }
 </script>
 
-{#if setting && repo.format !== "docker"}
+{#if setting && eligible}
   <Section title="Domains" description="Domains that serve the files of {repo.name} at their root, for downloads only. Point the domain at this server first.">
     {#snippet actions()}
       {#if setting.locked}

@@ -495,6 +495,7 @@ type nexusSource struct {
 	Status        string            `json:"status"`
 	NexusError    string            `json:"nexus_error"`
 	NextSyncAt    *time.Time        `json:"next_sync_at"`
+	SyncInterval  int64             `json:"sync_interval"`
 	RunningSyncID int64             `json:"running_sync_id"`
 	LastSync      *nexusSync        `json:"last_sync"`
 	Repos         []nexusSourceRepo `json:"repos"`
@@ -619,12 +620,14 @@ type nexusLogLine struct {
 
 func nexusSourcePath(id int64) string { return fmt.Sprintf("/api/nexus/sources/%d", id) }
 
-// nexusCreateSource adds n as a source of s.
+// nexusCreateSource adds n as a source of s with nexusSyncInterval so scheduled syncs do not race
+// the test's own syncs.
 func nexusCreateSource(t *testing.T, s *Server, n *Nexus) *nexusSource {
 	t.Helper()
 	var src nexusSource
 	s.MustAPI(t, http.MethodPost, "/api/nexus/sources", map[string]any{
 		"name": RandName("nexus"), "base_url": n.InternalURL, "username": n.User, "password": n.Pass,
+		"sync_interval": int64(nexusSyncInterval.Seconds()),
 	}, s.Admin(), &src)
 	if src.ID == 0 {
 		t.Fatalf("POST /api/nexus/sources: no id in %+v", src)
@@ -1008,7 +1011,7 @@ const nexusSyncInterval = 12 * time.Hour
 func TestNexus(t *testing.T) {
 	t.Parallel()
 	ready := StartNexus(t)
-	s := StartServer(t, ServerOpts{Storage: "fs", Env: map[string]string{"TR_NEXUS_SYNC_INTERVAL": nexusSyncInterval.String()}})
+	s := StartServer(t, ServerOpts{Storage: "fs"})
 	group := "com.example.nexus" + randHex(4)
 	groupPath := strings.ReplaceAll(group, ".", "/")
 	message2 := "hello from " + group + " 1.1.0 mirrored from nexus"
@@ -1145,8 +1148,24 @@ func TestNexus(t *testing.T) {
 		if got.Status != "up_to_date" || got.NextSyncAt == nil || got.LastSync == nil || got.LastSync.FinishedAt == nil {
 			t.Fatalf("source after the first sync: %+v, want up_to_date with the next sync", got)
 		}
+		if got.SyncInterval != int64(nexusSyncInterval.Seconds()) {
+			t.Fatalf("sync_interval = %d, want %d", got.SyncInterval, int64(nexusSyncInterval.Seconds()))
+		}
 		if want := got.LastSync.FinishedAt.Add(nexusSyncInterval); got.NextSyncAt.Sub(want).Abs() > 2*time.Second {
 			t.Fatalf("next_sync_at %s, want one interval after the end of the sync, %s", got.NextSyncAt, want)
+		}
+		// Per-source schedule: reject < 60s, toggle to manual-only (0 clears next_sync_at), and restore.
+		if st, b := s.API(t, http.MethodPatch, nexusSourcePath(src.ID), map[string]any{"sync_interval": 30}, s.Admin()); st != http.StatusBadRequest {
+			t.Fatalf("PATCH sync_interval=30: status %d, want 400: %s", st, b)
+		}
+		var updated nexusSource
+		s.MustAPI(t, http.MethodPatch, nexusSourcePath(src.ID), map[string]any{"sync_interval": 0}, s.Admin(), &updated)
+		if updated.SyncInterval != 0 || updated.NextSyncAt != nil {
+			t.Fatalf("PATCH sync_interval=0: got interval=%d next_sync_at=%v, want 0 and nil", updated.SyncInterval, updated.NextSyncAt)
+		}
+		s.MustAPI(t, http.MethodPatch, nexusSourcePath(src.ID), map[string]any{"sync_interval": int64(nexusSyncInterval.Seconds())}, s.Admin(), &updated)
+		if updated.SyncInterval != int64(nexusSyncInterval.Seconds()) || updated.NextSyncAt == nil {
+			t.Fatalf("PATCH restore sync_interval: got interval=%d next_sync_at=%v", updated.SyncInterval, updated.NextSyncAt)
 		}
 		for source, want := range map[string]struct {
 			format, kind string
@@ -1424,7 +1443,7 @@ func TestNexus(t *testing.T) {
 // disk only.
 func nexusOnS3(t *testing.T, n *Nexus) {
 	tg := StartSeaweedFS(t)
-	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg, Env: map[string]string{"TR_NEXUS_SYNC_INTERVAL": nexusSyncInterval.String()}})
+	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
 	src, first := nexusRawRepo(t, n, "src-s3")
 	bin := nexusRawFile{"dist/app.bin", rawRandom(t, 128<<10)}
 	n.uploadRaw(t, src, bin)

@@ -203,6 +203,99 @@ func TestRepoDomains(t *testing.T) {
 		}
 	})
 
+	t.Run("alias domains and domains overview", func(t *testing.T) {
+		alias1, alias2 := RandName("alias1")+".example.org", RandName("alias2")+".example.net"
+		upload := RandName("upload") + ".example.com"
+		s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"docker.upload_url": "https://" + upload}, s.Admin(), nil)
+		defer s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"docker.upload_url": "", "alias_domains": []string{}}, s.Admin(), nil)
+
+		// Validation & conflict checks on alias_domains.
+		for _, c := range []struct {
+			what string
+			list []string
+			says string
+		}{
+			{"port", []string{"alias.example.com:8080"}, "not a domain name"},
+			{"loopback", []string{"localhost"}, "not a domain name"},
+			{"duplicate", []string{alias1, strings.ToUpper(alias1)}, "listed twice"},
+			{"server host", []string{upload}, "an address of this server itself"},
+			{"repo domain", []string{pubHost}, "repository domain"},
+		} {
+			st, b := s.API(t, http.MethodPatch, "/api/settings", map[string]any{"alias_domains": c.list}, s.Admin())
+			if st != http.StatusBadRequest || !strings.Contains(string(b), c.says) || !strings.Contains(string(b), "alias_domains") {
+				t.Fatalf("%s: status %d: %s, want 400 on alias_domains saying %q", c.what, st, b, c.says)
+			}
+		}
+
+		// Configure aliases and verify 308 redirect preserving path + query on GET/HEAD, 405 on writes.
+		s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{
+			"alias_domains": []string{strings.ToUpper(alias1) + ".", alias2},
+		}, s.Admin(), nil)
+
+		// repo_domains cannot collide with alias_domains.
+		st, b := s.API(t, http.MethodPatch, "/api/settings", map[string]any{
+			"repo_domains": []string{pubHost + "=" + pub, alias1 + "=" + pub},
+		}, s.Admin())
+		if st != http.StatusBadRequest || !strings.Contains(string(b), "repo_domains") {
+			t.Fatalf("repo_domains colliding with alias_domains: status %d: %s, want 400", st, b)
+		}
+
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			resp, b := at(alias1+":8080", method, "/raw/"+pub+"/v1/latest.json?v=1", nil)
+			want(method+" on alias", resp, b, http.StatusPermanentRedirect)
+			wantLoc := strings.TrimRight(s.URL, "/") + "/raw/" + pub + "/v1/latest.json?v=1"
+			if loc := resp.Header.Get("Location"); loc != wantLoc {
+				t.Fatalf("%s on alias: Location %q, want %q", method, loc, wantLoc)
+			}
+		}
+		resp, b := at(alias2, http.MethodPut, "/raw/"+pub+"/v1/latest.json", s.PublishAuth(t, writer, pub))
+		want("PUT on alias", resp, b, http.StatusMethodNotAllowed)
+		if a := resp.Header.Get("Allow"); a != "GET, HEAD" {
+			t.Fatalf("PUT on alias: Allow %q, want GET, HEAD", a)
+		}
+
+		// GET /api/domains returns canonical, aliases, repo domains with format, and service hosts.
+		var overview struct {
+			Canonical struct {
+				URL  string `json:"url"`
+				Host string `json:"host"`
+			} `json:"canonical"`
+			Aliases []string `json:"aliases"`
+			Repos   []struct {
+				Host   string `json:"host"`
+				Repo   string `json:"repo"`
+				Format string `json:"format"`
+			} `json:"repos"`
+			Service []struct {
+				Host  string `json:"host"`
+				Label string `json:"label"`
+				Page  string `json:"page"`
+			} `json:"service"`
+		}
+		s.MustAPI(t, http.MethodGet, "/api/domains", nil, s.Admin(), &overview)
+		if overview.Canonical.Host != s.Alias || len(overview.Aliases) != 2 || overview.Aliases[0] != alias1 {
+			t.Fatalf("GET /api/domains canonical/aliases = %+v", overview)
+		}
+		foundRepo := false
+		for _, r := range overview.Repos {
+			if r.Host == pubHost && r.Repo == pub && r.Format == "raw" {
+				foundRepo = true
+			}
+		}
+		if !foundRepo {
+			t.Fatalf("GET /api/domains missing repo domain %s -> %s (raw): %+v", pubHost, pub, overview.Repos)
+		}
+		foundService := false
+		for _, svc := range overview.Service {
+			if svc.Host == upload && svc.Page != "" {
+				foundService = true
+			}
+		}
+		if !foundService {
+			t.Fatalf("GET /api/domains missing service host %s: %+v", upload, overview.Service)
+		}
+	})
+
 	t.Run("other hosts", func(t *testing.T) {
 		resp, b := at("unknown.example.com", http.MethodGet, "/raw/"+pub+"/v1/latest.json", nil)
 		want("an unknown host", resp, b, http.StatusMisdirectedRequest)

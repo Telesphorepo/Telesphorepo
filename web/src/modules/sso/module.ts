@@ -7,9 +7,9 @@ export const sso: ModuleUI = {
   id: "sso",
   pages: [
     {
-      path: "/settings/sign-in", layout: "settings", access: "signin.manage", title: "Sign-in options",
+      path: "/settings/sign-in", layout: "settings", access: { any: ["signin.manage", "settings.general"] }, title: "Sign-in & security",
       page: () => import("../../pages/server/SingleSignOn.svelte"),
-      nav: { group: "server", label: "Sign-in options", icon: LogInIcon, order: 10 },
+      nav: { group: "server", label: "Sign-in & security", icon: LogInIcon, order: 10 },
     },
   ],
 };

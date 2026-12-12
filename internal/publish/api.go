@@ -127,7 +127,7 @@ func Module() module.Module {
 			)
 			x.CIProvider(GitHubActions())
 			x.CIProvider(Jenkins())
-			x.Settings(&settings.Group{ID: "publishing", Label: "Publishing", Perm: perm.SettingsGeneral,
+			x.Settings(&settings.Group{ID: "publishing", Label: "Publishing tokens", Perm: perm.SettingsGeneral, Page: "/settings/sign-in",
 				Defs: []*settings.Def{SessionTTL.Def(), SessionMaxAge.Def(), DeviceTTL.Def()}})
 			x.Init(func(ctx context.Context, h *module.Host) error {
 				m.h = h

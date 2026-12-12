@@ -3,7 +3,7 @@
   open at an address (location.origin) that is not the server's base_url. Use saves this address;
   Keep hides the notice for this address in this browser. It never shows under the Vite dev server,
   at a localhost address, to a setup-only session, or when an environment variable sets base_url.
-  It checks again after the person leaves Settings › General, where base_url is edited.
+  It checks again after the person leaves Settings › Domains, where base_url is edited.
 -->
 <script lang="ts">
   import * as Alert from "$lib/components/ui/alert";
@@ -37,10 +37,10 @@
   const eligible = $derived(
     !import.meta.env.DEV && !loopback(location.hostname) && !!auth.user && !auth.setupOnly && auth.can("settings.general"),
   );
-  const onGeneral = $derived(router.path === "/settings/general");
+  const onDomains = $derived(router.path === "/settings/domains");
 
   $effect(() => {
-    if (!eligible || onGeneral || kept()) {
+    if (!eligible || onDomains || kept()) {
       saved = null;
       return;
     }

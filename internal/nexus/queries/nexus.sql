@@ -20,12 +20,42 @@ FROM nexus_sources WHERE id = ?;
 SELECT id, name, base_url, credentials, state, created_by, created_at, last_sync_at, last_error, cutover_sync_id, cutover_failed
 FROM nexus_sources WHERE name > sqlc.arg(after) ORDER BY name LIMIT sqlc.arg(limit);
 
--- The mirroring sources whose last sync ended at or before the cutoff, oldest first, through
--- the nexus_sources_due partial index. A source that never synced has last_sync_at 0.
+-- The mirroring sources whose next scheduled sync is due at or before now, oldest first, through
+-- the nexus_source_schedules_due covering partial index.
 -- name: ListDueNexusSources :many
-SELECT id FROM nexus_sources
-WHERE state = 'mirroring' AND last_sync_at <= sqlc.arg(cutoff)
-ORDER BY last_sync_at LIMIT sqlc.arg(limit);
+SELECT source_id FROM nexus_source_schedules
+WHERE next_sync_at > 0 AND next_sync_at <= sqlc.arg(now)
+ORDER BY next_sync_at LIMIT sqlc.arg(limit);
+
+-- name: UpsertNexusSourceSchedule :exec
+INSERT INTO nexus_source_schedules (source_id, sync_interval_seconds, next_sync_at)
+VALUES (?, ?, ?)
+ON CONFLICT(source_id) DO UPDATE SET
+  sync_interval_seconds = excluded.sync_interval_seconds,
+  next_sync_at = excluded.next_sync_at;
+
+-- name: GetNexusSourceSchedule :one
+SELECT source_id, sync_interval_seconds, next_sync_at
+FROM nexus_source_schedules WHERE source_id = ?;
+
+-- name: ListNexusSourceSchedules :many
+SELECT source_id, sync_interval_seconds, next_sync_at
+FROM nexus_source_schedules
+WHERE source_id IN (SELECT value FROM json_each(sqlc.arg(source_ids)));
+
+-- Advances next_sync_at after a sync finishes (0 if manual-only or cut over).
+-- name: AdvanceNexusSourceSchedule :exec
+UPDATE nexus_source_schedules
+SET next_sync_at = CASE
+  WHEN sync_interval_seconds > 0 AND EXISTS (SELECT 1 FROM nexus_sources WHERE id = source_id AND state = 'mirroring')
+    THEN sqlc.arg(now) + sync_interval_seconds
+  ELSE 0
+END
+WHERE source_id = sqlc.arg(source_id);
+
+-- Clears next_sync_at when a source cuts over.
+-- name: ClearNexusSourceNextSync :exec
+UPDATE nexus_source_schedules SET next_sync_at = 0 WHERE source_id = ?;
 
 -- name: SetNexusSourceSynced :exec
 UPDATE nexus_sources SET last_sync_at = ?, last_error = ? WHERE id = ?;

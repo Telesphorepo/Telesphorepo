@@ -8,6 +8,7 @@ import KeyRoundIcon from "@lucide/svelte/icons/key-round";
 import DatabaseIcon from "@lucide/svelte/icons/database";
 import UsersIcon from "@lucide/svelte/icons/users-round";
 import SlidersIcon from "@lucide/svelte/icons/sliders-horizontal";
+import EarthIcon from "@lucide/svelte/icons/earth";
 
 export const core: ModuleUI = {
   id: "core",
@@ -86,7 +87,14 @@ export const core: ModuleUI = {
       path: "/settings/general", layout: "settings", access: "settings.general", title: "General",
       page: () => import("../../pages/server/General.svelte"),
       nav: {
-        group: "server", label: "General", icon: SlidersIcon, order: 60,
+        group: "server", label: "General", icon: SlidersIcon, order: 5,
+      },
+    },
+    {
+      path: "/settings/domains", layout: "settings", access: { any: ["settings.general", "nexus.manage"] }, title: "Domains",
+      page: () => import("../../pages/server/Domains.svelte"),
+      nav: {
+        group: "server", label: "Domains", icon: EarthIcon, order: 8,
       },
     },
   ],

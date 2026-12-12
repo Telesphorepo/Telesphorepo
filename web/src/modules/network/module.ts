@@ -21,7 +21,7 @@ export const network: ModuleUI = {
       page: () => import("../../pages/server/IPListPage.svelte"),
     },
     {
-      path: "/settings/proxy", layout: "settings", access: "network.manage", title: "Network and proxy",
+      path: "/settings/proxy", layout: "settings", access: { any: ["network.manage", "settings.general"] }, title: "Network and proxy",
       page: () => import("../../pages/server/ReverseProxy.svelte"),
       nav: { group: "server", label: "Network and proxy", icon: WaypointsIcon, order: 50 },
     },

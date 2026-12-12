@@ -10,6 +10,37 @@ import (
 	"database/sql"
 )
 
+const advanceNexusSourceSchedule = `-- name: AdvanceNexusSourceSchedule :exec
+UPDATE nexus_source_schedules
+SET next_sync_at = CASE
+  WHEN sync_interval_seconds > 0 AND EXISTS (SELECT 1 FROM nexus_sources WHERE id = source_id AND state = 'mirroring')
+    THEN ?1 + sync_interval_seconds
+  ELSE 0
+END
+WHERE source_id = ?2
+`
+
+type AdvanceNexusSourceScheduleParams struct {
+	Now      int64
+	SourceID int64
+}
+
+// Advances next_sync_at after a sync finishes (0 if manual-only or cut over).
+func (q *Queries) AdvanceNexusSourceSchedule(ctx context.Context, arg AdvanceNexusSourceScheduleParams) error {
+	_, err := q.db.ExecContext(ctx, advanceNexusSourceSchedule, arg.Now, arg.SourceID)
+	return err
+}
+
+const clearNexusSourceNextSync = `-- name: ClearNexusSourceNextSync :exec
+UPDATE nexus_source_schedules SET next_sync_at = 0 WHERE source_id = ?
+`
+
+// Clears next_sync_at when a source cuts over.
+func (q *Queries) ClearNexusSourceNextSync(ctx context.Context, sourceID int64) error {
+	_, err := q.db.ExecContext(ctx, clearNexusSourceNextSync, sourceID)
+	return err
+}
+
 const countCopyingNexusRepos = `-- name: CountCopyingNexusRepos :one
 SELECT COUNT(*) FROM nexus_source_repos m
 WHERE m.source_id = ? AND m.kind = 'hosted'
@@ -398,6 +429,18 @@ func (q *Queries) GetNexusSourceRepo(ctx context.Context, arg GetNexusSourceRepo
 	return i, err
 }
 
+const getNexusSourceSchedule = `-- name: GetNexusSourceSchedule :one
+SELECT source_id, sync_interval_seconds, next_sync_at
+FROM nexus_source_schedules WHERE source_id = ?
+`
+
+func (q *Queries) GetNexusSourceSchedule(ctx context.Context, sourceID int64) (NexusSourceSchedule, error) {
+	row := q.db.QueryRowContext(ctx, getNexusSourceSchedule, sourceID)
+	var i NexusSourceSchedule
+	err := row.Scan(&i.SourceID, &i.SyncIntervalSeconds, &i.NextSyncAt)
+	return i, err
+}
+
 const getNexusSync = `-- name: GetNexusSync :one
 SELECT s.id, s.source_id, s.state, s.trigger, s.started_by, s.started_at, s.finished_at, s.error,
   CAST(COALESCE(u.username, '') AS TEXT) AS started_by_name
@@ -730,31 +773,31 @@ func (q *Queries) InsertRepoRehearsal(ctx context.Context, arg InsertRepoRehears
 }
 
 const listDueNexusSources = `-- name: ListDueNexusSources :many
-SELECT id FROM nexus_sources
-WHERE state = 'mirroring' AND last_sync_at <= ?1
-ORDER BY last_sync_at LIMIT ?2
+SELECT source_id FROM nexus_source_schedules
+WHERE next_sync_at > 0 AND next_sync_at <= ?1
+ORDER BY next_sync_at LIMIT ?2
 `
 
 type ListDueNexusSourcesParams struct {
-	Cutoff int64
-	Limit  int64
+	Now   int64
+	Limit int64
 }
 
-// The mirroring sources whose last sync ended at or before the cutoff, oldest first, through
-// the nexus_sources_due partial index. A source that never synced has last_sync_at 0.
+// The mirroring sources whose next scheduled sync is due at or before now, oldest first, through
+// the nexus_source_schedules_due covering partial index.
 func (q *Queries) ListDueNexusSources(ctx context.Context, arg ListDueNexusSourcesParams) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, listDueNexusSources, arg.Cutoff, arg.Limit)
+	rows, err := q.db.QueryContext(ctx, listDueNexusSources, arg.Now, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []int64
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var source_id int64
+		if err := rows.Scan(&source_id); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, source_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1031,6 +1074,35 @@ func (q *Queries) ListNexusSourceRepos(ctx context.Context, sourceID int64) ([]N
 			&i.Kind,
 			&i.TargetRepoID,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNexusSourceSchedules = `-- name: ListNexusSourceSchedules :many
+SELECT source_id, sync_interval_seconds, next_sync_at
+FROM nexus_source_schedules
+WHERE source_id IN (SELECT value FROM json_each(?1))
+`
+
+func (q *Queries) ListNexusSourceSchedules(ctx context.Context, sourceIds interface{}) ([]NexusSourceSchedule, error) {
+	rows, err := q.db.QueryContext(ctx, listNexusSourceSchedules, sourceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NexusSourceSchedule
+	for rows.Next() {
+		var i NexusSourceSchedule
+		if err := rows.Scan(&i.SourceID, &i.SyncIntervalSeconds, &i.NextSyncAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2131,5 +2203,24 @@ func (q *Queries) UpdateNexusSyncRepoProgress(ctx context.Context, arg UpdateNex
 		arg.SyncID,
 		arg.SourceRepo,
 	)
+	return err
+}
+
+const upsertNexusSourceSchedule = `-- name: UpsertNexusSourceSchedule :exec
+INSERT INTO nexus_source_schedules (source_id, sync_interval_seconds, next_sync_at)
+VALUES (?, ?, ?)
+ON CONFLICT(source_id) DO UPDATE SET
+  sync_interval_seconds = excluded.sync_interval_seconds,
+  next_sync_at = excluded.next_sync_at
+`
+
+type UpsertNexusSourceScheduleParams struct {
+	SourceID            int64
+	SyncIntervalSeconds int64
+	NextSyncAt          int64
+}
+
+func (q *Queries) UpsertNexusSourceSchedule(ctx context.Context, arg UpsertNexusSourceScheduleParams) error {
+	_, err := q.db.ExecContext(ctx, upsertNexusSourceSchedule, arg.SourceID, arg.SyncIntervalSeconds, arg.NextSyncAt)
 	return err
 }

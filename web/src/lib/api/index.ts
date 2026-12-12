@@ -560,6 +560,8 @@ export const api = {
 
   /** The figures of the Settings overview, each a counter or a bounded count. */
   overview: () => request<T.Overview>("GET", "/api/overview"),
+  /** settings.general: bird's-eye map of every hostname the server answers for. */
+  domains: () => request<T.DomainsOverview>("GET", "/api/domains"),
   /** activity.read: the downloads of the last 30 days (today included) and the top repositories. */
   stats: () => request<T.DownloadStats>("GET", "/api/stats"),
 };

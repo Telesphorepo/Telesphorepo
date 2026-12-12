@@ -1312,6 +1312,9 @@ func (s *Service) mergeSwitch(ctx context.Context, row dbq.GetNexusMergeRow) err
 				if _, err := q.CutOverNexusSource(ctx, dbq.CutOverNexusSourceParams{CutoverSyncID: row.SyncID, CutoverFailed: total, ID: sourceID}); err != nil {
 					return err
 				}
+				if err := q.ClearNexusSourceNextSync(ctx, sourceID); err != nil {
+					return err
+				}
 				msg += " Every repository switched over, so the server deleted the saved Nexus password."
 			}
 			if row.SyncID != 0 {

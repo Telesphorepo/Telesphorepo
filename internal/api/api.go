@@ -118,6 +118,7 @@ func (a *API) routes(mux *route.Router) {
 	mux.Handle("GET /api/changes", route.Public, a.changes)
 	mux.Handle("GET /api/formats", route.Public, a.listFormats)
 	mux.Handle("GET /api/permissions", route.Public, a.listPermissionRegistry)
+	mux.Handle("GET /api/domains", route.UIPerm(perm.SettingsGeneral), a.listDomains)
 
 	mux.Handle("GET /api/repos", route.Policy{Accept: auth.CredPassword | auth.CredReadToken | auth.CredSession, Anonymous: true}, a.listRepos)
 	mux.Handle("POST /api/repos", route.UIPerm(perm.RepositoriesAll), a.createRepo)

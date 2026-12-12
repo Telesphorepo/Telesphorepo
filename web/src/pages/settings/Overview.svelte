@@ -91,7 +91,7 @@
   /** "1,204", "10,000+". */
   const countText = (c: Count) => formatCount(c.count) + (c.more ? "+" : "");
   // --- recent activity ---
-  const activity = opens("/settings/activity");
+  const activity = auth.can("activity.read");
   // The last five events in the words of Activity, read with the actions that word them.
   const events = activity
     ? new Resource(async () => {

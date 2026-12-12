@@ -1,20 +1,18 @@
 <!--
-  Sign-in options (Sign-in options permission): the "sso" settings group as three steps: connect your
-  provider (the return address to copy, the provider's details and its Test action), server
-  permissions (a choice: set on this server, or from groups at the provider with the group field and
-  the server permissions of each group), and how people sign in. Anyone at the provider can sign in with single
-  sign-on. With a claim, the provider sets the server permissions of every SSO account at each
-  sign-in; without one, people set them on this server. The page tests the saved settings when it
-  opens and after a save, and shows that result only when the test fails; Test checks the unsaved
-  edits.
+  Sign-in & security: single sign-on (signin.manage) and session/publishing/link lifetimes
+  (settings.general) in two tabs, shown according to the caller's permissions.
 -->
 <script lang="ts">
   import type { PageProps } from "$lib/router.svelte";
-  import { api, ApiError, errorMessage, type Setting, type Settings, type SettingsMoveStarted } from "$lib/api";
+  import { href } from "$lib/router.svelte";
+  import { auth } from "$lib/auth.svelte";
+  import { api, ApiError, errorMessage, type PermId, type Setting, type Settings, type SettingsMoveStarted } from "$lib/api";
   import { Resource } from "$lib/load.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
+  import TabNav from "$lib/components/TabNav.svelte";
   import FormPage from "$lib/components/FormPage.svelte";
   import ErrorState from "$lib/components/ErrorState.svelte";
+  import CompactEmpty from "$lib/components/CompactEmpty.svelte";
   import Loading from "$lib/components/Loading.svelte";
   import ConnectionTest, { type TestResult } from "$lib/components/ConnectionTest.svelte";
   import SettingsGroupForm, { type FieldLook, type GroupMap, type SectionDraft } from "$lib/components/SettingsGroupForm.svelte";
@@ -26,21 +24,34 @@
   import { Input } from "$lib/components/ui/input";
   import { Button } from "$lib/components/ui/button";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
-  import type { PermId } from "$lib/api";
+  import LogInIcon from "@lucide/svelte/icons/log-in";
+  import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
+  import SlidersIcon from "@lucide/svelte/icons/sliders-horizontal";
 
-  let {}: PageProps = $props();
+  let { query }: PageProps = $props();
+
+  const canSSO = $derived(auth.can("signin.manage"));
+  const canGeneral = $derived(auth.can("settings.general"));
+  const tab = $derived<"sso" | "sessions">(query.get("tab") === "sessions" && canGeneral ? "sessions" : canSSO ? "sso" : "sessions");
+  const tabs = $derived([
+    ...(canSSO ? [{ label: "Single sign-on", href: href("/settings/sign-in"), active: tab === "sso", icon: LogInIcon }] : []),
+    ...(canGeneral ? [{ label: "Sessions & tokens", href: href("/settings/sign-in", { tab: "sessions" }), active: tab === "sessions", icon: ShieldCheckIcon }] : []),
+  ]);
 
   const settings = new Resource(() => api.settings.get());
   const group = $derived(settings.data?.groups.find((g) => g.id === "sso"));
+  const sessionGroups = $derived(
+    (settings.data?.groups ?? []).filter((g) => g.page === "/settings/sign-in" && g.id !== "sso" && g.settings.length > 0),
+  );
+  const sessionSettings = $derived(sessionGroups.flatMap((g) => g.settings));
+  const sessionSections = $derived(sessionGroups.map((g) => ({ title: g.label, keys: g.settings.map((s) => s.key) })));
+
   const value = (key: string) => group?.settings.find((s: Setting) => s.key === key)?.value;
 
   const issuer = $derived(String(value("oidc.issuer") ?? ""));
   const clientID = $derived(String(value("oidc.client_id") ?? ""));
   const secretSet = $derived((value("oidc.client_secret") as { set?: boolean } | null)?.set === true);
   const claim = $derived(String(value("oidc.permission_claim") ?? ""));
-  // The choice of the Server permissions step until the group field says it: "provider" with an
-  // empty group field shows its fields.
-  // Settings that a step shows with its own controls, not as fields.
   const ownControls = ["oidc.redirect_url", "oidc.permission_claim", "oidc.permission_map"];
   let picked = $state<"server" | "provider" | null>(null);
   const idBase = $props.id();
@@ -51,7 +62,6 @@
   let testing = $state(false);
   let tested = $state<{ ok: boolean; error?: string; fields: Record<string, string>; quiet: boolean } | null>(null);
 
-  // The server's field messages, in the words of this page.
   function plain(key: string, msg: string) {
     if (key === "oidc.permission_map" && /claim/.test(msg)) return "Set the claim first, or leave this empty.";
     if (/required/.test(msg)) return "Single sign-on needs this.";
@@ -60,14 +70,12 @@
     return msg;
   }
 
-  // `quiet`: a test the page ran on its own, whose success needs no words.
   async function test(patch: Record<string, unknown> = {}, quiet = false) {
     testing = !quiet;
     try {
       await api.settings.test("sso", patch);
       tested = { ok: true, fields: {}, quiet };
     } catch (e) {
-      // A failed test is a 400 with the fields that are wrong.
       const raw = e instanceof ApiError ? (e.fields ?? {}) : {};
       const fields = Object.fromEntries(Object.entries(raw).map(([k, m]) => [k, plain(k, m)]));
       const n = Object.keys(fields).length;
@@ -82,10 +90,9 @@
     }
   }
 
-  // Test the saved settings once they load.
   let first = true;
   $effect(() => {
-    if (first && group && issuer) {
+    if (first && canSSO && group && issuer) {
       first = false;
       test({}, true);
     }
@@ -103,10 +110,6 @@
   const result = $derived<TestResult | null>(
     !tested || (tested.ok && tested.quiet) ? null : tested.ok ? { ok: true, text: `Connected to ${target}` } : { ok: false, text: tested.error ?? "The test failed." },
   );
-  // The return address is fixed, so it shows above the fields as a value to copy, not as a field: the one the server uses, which the provider must hold. It is
-  // oidc.redirect_url when set (only through the API or an environment variable), else the
-  // public address + /api/auth/oidc/callback. A person who cannot read Settings › General gets no
-  // base_url and sees this address.
   const baseURL = $derived(settings.data?.groups.flatMap((g) => g.settings).find((s: Setting) => s.key === "base_url"));
   const publicAddress = $derived(baseURL ? String(baseURL.value ?? "") : location.origin);
   const returnAddress = $derived(
@@ -122,7 +125,6 @@
     "oidc.client_id": { label: "App ID", help: "Your provider shows this ID when you add the app.", aka: "Client ID" },
     "oidc.client_secret": { label: "App secret", help: "Your provider shows this secret with the app ID.", aka: "Client secret" },
     "oidc.scopes": { label: "Requested details", help: "Telesphorepo always asks for openid, also when the list leaves it out.", aka: "Scopes" },
-    // Drawn by the Server permissions step; the labels name them in the confirm dialog and errors.
     "oidc.permission_claim": { label: "Group field" },
     "oidc.permission_map": { label: "Permissions of each group" },
     "oidc.session_ttl": { label: "Sign-in lifetime", help: "A person who does not use the app for this time must sign in with single sign-on again." },
@@ -161,11 +163,16 @@
       : []),
   ];
 
-  function saved(result: Settings | SettingsMoveStarted) {
+  function savedSSO(result: Settings | SettingsMoveStarted) {
     if ("groups" in result) settings.data = result;
     else settings.reload();
     tested = null;
     if (issuer) test({}, true);
+  }
+
+  function savedSessions(result: Settings | SettingsMoveStarted) {
+    if ("groups" in result) settings.data = result;
+    else settings.reload();
   }
 </script>
 
@@ -174,16 +181,11 @@
     {#if returnAddress}
       <CodeSnippet value={returnAddress} />
     {:else}
-      <p class="text-body text-muted-foreground">Set the public address on <a class="underline underline-offset-2" href="#/settings/general">General</a> first: the return address starts with it.</p>
+      <p class="text-body text-muted-foreground">Set the canonical address on <a class="underline underline-offset-2" href={href("/settings/domains")}>Domains</a> first: the return address starts with it.</p>
     {/if}
   </FormRow>
 {/snippet}
 
-<!--
-  Who sets the server permissions of single sign-on accounts. The choice is not a setting of its
-  own: "From groups at your provider" is a group field that is set. Choosing "Set on this server"
-  clears the group field and the groups; choosing the provider again brings back the saved ones.
--->
 {#snippet permissionsIntro(draft: SectionDraft)}
   {@const fromProvider = draft.get("oidc.permission_claim") !== "" || picked === "provider"}
   <RadioGroup.Root
@@ -248,33 +250,47 @@
   {/if}
 {/snippet}
 
-<PageHeader title="Sign-in options" description="Single sign-on with an OpenID Connect provider, and the server permissions its accounts get.">
+<PageHeader title="Sign-in & security" description="Single sign-on with an OpenID Connect provider, browser session lifetimes and publishing tokens.">
   {#snippet actions()}
-    <Button variant="outline" href="https://docs.telesphorepo.com/single-sign-on/" target="_blank" rel="noopener noreferrer">
-      Setup guide<ExternalLinkIcon aria-hidden="true" />
-    </Button>
+    {#if tab === "sso"}
+      <Button variant="outline" href="https://docs.telesphorepo.com/single-sign-on/" target="_blank" rel="noopener noreferrer">
+        Setup guide<ExternalLinkIcon aria-hidden="true" />
+      </Button>
+    {/if}
   {/snippet}
 </PageHeader>
+
+{#if tabs.length > 1}
+  <TabNav label="Sign-in & security" items={tabs} />
+{/if}
 
 {#if settings.loading && !settings.data}
   <Loading rows={6} />
 {:else if settings.error && !settings.data}
   <ErrorState error={settings.error} onRetry={settings.reload} />
-{:else if group}
-  <FormPage>
-    <SettingsGroupForm settings={group.settings} visible={(s) => !ownControls.includes(s.key)} label="Single sign-on settings" {sections} steps extraAt={0} {fields} akaLabel="In your provider" errors={tested?.fields} {effects} onSaved={saved}>
-      {#snippet extra(patch)}
-        {@const edits = patch()}
-        <ConnectionTest
-          {testing}
-          {result}
-          label={Object.keys(edits).length > 0 ? "Test your edits" : "Test connection"}
-          disabled={!issuer && !edits["oidc.issuer"]}
-          onTest={() => test(patch())}
-        />
-      {/snippet}
-    </SettingsGroupForm>
-  </FormPage>
+{:else if tab === "sso"}
+  {#if group}
+    <FormPage>
+      <SettingsGroupForm settings={group.settings} visible={(s) => !ownControls.includes(s.key)} label="Single sign-on settings" {sections} steps extraAt={0} {fields} akaLabel="In your provider" errors={tested?.fields} {effects} onSaved={savedSSO}>
+        {#snippet extra(patch)}
+          {@const edits = patch()}
+          <ConnectionTest
+            {testing}
+            {result}
+            label={Object.keys(edits).length > 0 ? "Test your edits" : "Test connection"}
+            disabled={!issuer && !edits["oidc.issuer"]}
+            onTest={() => test(patch())}
+          />
+        {/snippet}
+      </SettingsGroupForm>
+    </FormPage>
+  {:else}
+    <ErrorState error="The server sent no single sign-on settings." onRetry={settings.reload} />
+  {/if}
+{:else if sessionSettings.length === 0}
+  <CompactEmpty icon={SlidersIcon} text="No session or token settings are available." />
 {:else}
-  <ErrorState error="The server sent no single sign-on settings." onRetry={settings.reload} />
+  <FormPage>
+    <SettingsGroupForm settings={sessionSettings} label="Session and token settings" sections={sessionSections} onSaved={savedSessions} />
+  </FormPage>
 {/if}

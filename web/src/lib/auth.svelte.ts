@@ -98,6 +98,7 @@ class Auth {
     if (access === "any") return true;
     if (!this.user) return false;
     if (Array.isArray(access)) return access.every((p) => this.can(p));
+    if (typeof access === "object" && "any" in access) return access.any.some((p) => this.can(p) || this.canSomeRepo(p));
     switch (access) {
       case "user":
         return true;

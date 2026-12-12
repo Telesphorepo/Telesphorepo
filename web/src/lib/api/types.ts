@@ -248,6 +248,16 @@ export type Format = {
   tools: { id: string; label: string }[];
   /** The publish category: "cli" (telesphorepo publish in the project folder) or "helper" (the native command of the tool). */
   publish: "cli" | "helper";
+  /** True when read routes live under /<format>/<repo>/ (eligible for repository domains). */
+  repo_rooted: boolean;
+};
+
+/** GET /api/domains: bird's-eye map of every hostname the server answers for. */
+export type DomainsOverview = {
+  canonical: { url: string; host: string };
+  aliases: string[];
+  repos: { host: string; repo: string; format: string }[];
+  service: { host: string; label: string; detail: string; page: string }[];
 };
 /** hosted: files published here; proxy: a cache of a remote repository; group: reads several repositories. */
 export type RepoKind = "hosted" | "proxy" | "group";
@@ -1034,7 +1044,7 @@ export type NexusSource = {
   running_sync_id: number;
   /** Mapped repositories (hosted, proxy and group). */
   repo_count: number;
-  /** Seconds: the live nexus.sync_interval setting. */
+  /** Seconds between automatic syncs for this source; 0 = manual only. */
   sync_interval: number;
   /** Mapped hosted repositories that still copy from Nexus. */
   copying: number;
@@ -1190,8 +1200,8 @@ export type NexusSourceDetail = NexusSource & {
   /** Why the list holds only the mapped repos; "" when Nexus listed its repos. */
   nexus_error: string;
 };
-export type NewNexusSource = { name: string; base_url: string; username: string; password: string };
-export type NexusSourcePatch = { base_url?: string; username?: string; password?: string };
+export type NewNexusSource = { name: string; base_url: string; username: string; password: string; sync_interval?: number };
+export type NexusSourcePatch = { base_url?: string; username?: string; password?: string; sync_interval?: number };
 export type NexusMapping = {
   source_repo: string;
   /** The name here. */

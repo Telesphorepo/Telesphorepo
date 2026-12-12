@@ -4,10 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/audit"
 	"github.com/Telesphorepo/Telesphorepo/internal/jobs"
@@ -45,16 +43,6 @@ const (
 	ActionMergeStop       = "nexus.merge.stop"
 )
 
-// SyncInterval is the setting nexus.sync_interval.
-var SyncInterval = settings.Duration(&settings.Def{Key: "nexus.sync_interval", Default: "15m", Label: "Nexus sync interval",
-	Help: "The server syncs each mirroring Nexus source this often, for example every 15m. The minimum is 1m.",
-	Validate: func(v any) error {
-		if v.(time.Duration) < time.Minute {
-			return errors.New("must be at least 1m")
-		}
-		return nil
-	}})
-
 // Module returns the nexus module: Nexus sources, their syncs and the cut-over, the
 // sync scheduler, and their API. Every route is for holders of nexus.manage.
 func Module() module.Module {
@@ -79,14 +67,10 @@ func Module() module.Module {
 			x.RepoField(m.rehearsalField())
 			x.RepoField(m.moveField())
 			x.RootPrefix(nexusPrefix)
-			x.HostHandler(m.redirectHostHandler())
-			x.Settings(&settings.Group{ID: "nexus", Label: "Nexus migration", Perm: PermManage,
-				Defs: []*settings.Def{SyncInterval.Def()}})
-			x.Settings(&settings.Group{ID: "nexus_redirects", Label: "Nexus URL redirects", Perm: PermManage, Page: "/settings/nexus",
-				Defs: []*settings.Def{Redirects.Def(), RedirectDomains.Def()}})
+			x.Settings(&settings.Group{ID: "nexus_redirects", Label: "Nexus URL redirects", Perm: PermManage, Page: "/settings/domains",
+				Defs: []*settings.Def{Redirects.Def()}})
 			x.Init(func(ctx context.Context, h *module.Host) error {
 				m.h = h
-				h.Settings.AddCheck("nexus_redirects", m.checkRedirectDomains)
 				h.Repos.OnPurge(purge(h.DB.W)) // empties the module's rows of a repo in batches before the repo row goes
 				m.svc = New(h.DB, h.Settings, h.Repos, h.Assets, h.Ops, h.Formats, h.Audit, h.Log, h.Context(), h.Go)
 				m.svc.username = h.Auth.Username

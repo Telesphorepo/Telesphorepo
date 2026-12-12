@@ -38,6 +38,10 @@ func register(x *module.Extender) {
 			Help: "Give and remove the permissions of the repository, up to the ones you hold."})
 	x.AuditActions(coreActions()...)
 	x.Settings(settings.General())
+	x.Settings(settings.Domains())
+	x.Settings(settings.Sessions())
+	x.Settings(settings.StorageLimits())
+	x.Settings(settings.TLS())
 }
 
 // The words of the sign-in methods (auth.Service.RecordSignIn).

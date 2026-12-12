@@ -2,15 +2,11 @@ package nexus
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"path"
 	"strings"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/httpx"
-	"github.com/Telesphorepo/Telesphorepo/internal/module"
 	"github.com/Telesphorepo/Telesphorepo/internal/repos"
 	"github.com/Telesphorepo/Telesphorepo/internal/route"
 	"github.com/Telesphorepo/Telesphorepo/internal/settings"
@@ -18,108 +14,27 @@ import (
 
 const nexusPrefix = "/repository/"
 
-// Settings of Nexus 3 URL redirects: independent of migrated Nexus sources so downloads keep
-// working indefinitely for clients that still request /repository/<name>/... after migration.
-var (
-	Redirects = settings.Bool(&settings.Def{
-		Key:     "nexus.redirects",
-		Default: "false",
-		Label:   "Serve Nexus download URLs",
-		Help:    "After migrating from Nexus, rewrite /repository/<name>/... download requests to the matching repository (or repository redirect) here so builds that have not updated their URLs keep working indefinitely. Read-only (GET and HEAD); publishing always uses this server's own addresses.",
-	})
-	RedirectDomains = settings.List(&settings.Def{
-		Key:       "nexus.redirect_domains",
-		Label:     "Additional Nexus domains",
-		Help:      "Old Nexus hostnames (for example nexus1.example.com) that should also serve /repository/<name>/... downloads once DNS and your reverse proxy point at this server.",
-		Normalize: normalizeRedirectDomains,
-		Validate:  validRedirectDomains,
-	})
-)
-
-func normalizeRedirectDomains(v any) any {
-	l, _ := v.([]string)
-	out := make([]string, 0, len(l))
-	for _, e := range l {
-		out = append(out, strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e)), "."))
-	}
-	return out
-}
-
-func validRedirectDomains(v any) error {
-	seen := map[string]bool{}
-	for _, h := range v.([]string) {
-		switch {
-		case !settings.DNSName(h):
-			return fmt.Errorf("%q is not a domain name (letters, digits and hyphens in dot-separated labels, no port)", h)
-		case seen[h]:
-			return fmt.Errorf("%s is listed twice", h)
-		}
-		seen[h] = true
-	}
-	return nil
-}
-
-// checkRedirectDomains refuses any hostname in nexus.redirect_domains that collides with an own
-// host of the server or with repo_domains.
-func (m *mod) checkRedirectDomains(d *settings.Draft) {
-	if m.h.HostConflict == nil {
-		return
-	}
-	var msgs []string
-	for _, host := range RedirectDomains.Get(d.Next) {
-		if msg := m.h.HostConflict(d.Next, host); msg != "" {
-			msgs = append(msgs, msg)
-		}
-	}
-	if len(msgs) > 0 {
-		d.Fail(RedirectDomains.Name(), strings.Join(msgs, "; "))
-	}
-}
+// Redirects is the single server-wide switch for post-migration Nexus 3 URL rewrites:
+// independent of migrated Nexus sources so downloads keep working indefinitely for clients
+// that still request /repository/<name>/... after migration.
+var Redirects = settings.Bool(&settings.Def{
+	Key:     "nexus.redirects",
+	Default: "false",
+	Label:   "Serve Nexus download URLs",
+	Help:    "After migrating from Nexus, rewrite /repository/<name>/... download requests to the matching repository (or repository redirect) here so builds that have not updated their URLs keep working indefinitely. Read-only (GET and HEAD); publishing always uses this server's own addresses.",
+})
 
 // redirectRoute handles /repository/... on the server's own host.
 func (m *mod) redirectRoute(rt *route.Router) route.Handler {
 	return func(w http.ResponseWriter, r *http.Request, _ *route.Call) {
-		m.serveRedirect(w, r, rt.Dispatch, false)
-	}
-}
-
-// redirectHostHandler serves additional hostnames listed in nexus.redirect_domains. When
-// nexus.redirects is off it returns false so the host check answers 421. When on, only
-// /repository/... GET and HEAD requests are served; other methods answer 405 and other paths 404.
-func (m *mod) redirectHostHandler() module.HostHandler {
-	return module.HostHandler{
-		Domains: func(s *settings.Snapshot) []string {
-			return RedirectDomains.Get(s)
-		},
-		Serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
-			if m.h == nil || !Redirects.Get(m.h.Settings.Current()) {
-				return false
-			}
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				w.Header().Set("Allow", "GET, HEAD")
-				httpx.Error(w, r, http.StatusMethodNotAllowed, "Nexus URL redirects only serve downloads; publish to this repository's address on this server")
-				return true
-			}
-			if !strings.HasPrefix(r.URL.Path, nexusPrefix) {
-				httpx.Error(w, r, http.StatusNotFound, "not found")
-				return true
-			}
-			if c := cleanNexusPath(r.URL.Path); c != r.URL.Path {
-				u := &url.URL{Path: c, RawQuery: r.URL.RawQuery}
-				w.Header().Set("Location", u.String())
-				w.WriteHeader(http.StatusMovedPermanently)
-				return true
-			}
-			m.serveRedirect(w, r, next.ServeHTTP, true)
-			return true
-		},
+		m.serveRedirect(w, r, rt.Dispatch)
 	}
 }
 
 // serveRedirect rewrites GET or HEAD /repository/<name>/<rest> internally to
 // /<format>/<name>/<rest> and dispatches it through the route table so the target format's
 // policy, access engine, groups, proxies and repository redirects all apply identically.
-func (m *mod) serveRedirect(w http.ResponseWriter, r *http.Request, dispatch func(http.ResponseWriter, *http.Request), extraDomain bool) {
+func (m *mod) serveRedirect(w http.ResponseWriter, r *http.Request, dispatch func(http.ResponseWriter, *http.Request)) {
 	if !Redirects.Get(m.h.Settings.Current()) {
 		httpx.Error(w, r, http.StatusNotFound, "not found")
 		return
@@ -153,15 +68,8 @@ func (m *mod) serveRedirect(w http.ResponseWriter, r *http.Request, dispatch fun
 	}
 
 	prefix := "/" + repo.Format + "/" + name
-	var base string
-	rr := r
-	if extraDomain {
-		rr = route.WithRepoDomain(rr)
-		base = httpx.ClientScheme(r) + "://" + r.Host + nexusPrefix + name
-	} else {
-		base = m.h.API.BaseURL(r) + nexusPrefix + name
-	}
-	rr = route.WithRepoBase(rr, base)
+	base := m.h.API.BaseURL(r) + nexusPrefix + name
+	rr := route.WithRepoBase(r, base)
 	u := *r.URL
 	u.Path = prefix + "/" + rest
 	if r.URL.RawPath != "" {
@@ -195,22 +103,6 @@ func rawTailAfterTwoSegments(rawPath string) (string, bool) {
 	}
 	_, tail, ok := strings.Cut(afterFirst, "/")
 	return tail, ok
-}
-
-// cleanNexusPath is the clean form of p that http.ServeMux redirects to: no empty, "." or ".."
-// segment, keeping a trailing slash.
-func cleanNexusPath(p string) string {
-	if p == "" {
-		return "/"
-	}
-	if p[0] != '/' {
-		p = "/" + p
-	}
-	c := path.Clean(p)
-	if strings.HasSuffix(p, "/") && c != "/" {
-		c += "/"
-	}
-	return c
 }
 
 // redirectWriter rewrites relative Location headers under /<format>/<repo>/ back to

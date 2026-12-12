@@ -151,6 +151,13 @@ as at 1M), and every change keeps it.
   pagination, never `OFFSET` or `LIKE '%x%'`); the plan guard checks them.
 - **Register what a module adds** (permissions, audit actions, settings groups, op types) in its
   `Register`. New tunables are settings of the module, not env vars; read them live per request.
+- **Settings live on their owning page or resource.** Every `settings.Group` names the `Page` that
+  owns it (adding a tab to an existing page over dumping into `General`, which holds only server
+  identity and cross-cutting server behavior). Per-resource knobs (such as a Nexus source's sync
+  schedule) live on the resource itself, never as a global setting.
+- **Every server hostname registers with `x.Host(module.HostSpec{...})`.** Any hostname a module
+  answers for declares its label, detail, and owning settings page so `GET /api/domains` and
+  `/settings/domains` stay complete without hardcoding module or format names in shared UI.
 - **Storage keys use package `path`**, never `path/filepath`.
 - **An IP address shows only in the audit log** (`audit_events`, `GET /api/audit`).
 - **The UI follows `web/src/README.md`**; shared UI code never names a format.

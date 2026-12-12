@@ -90,8 +90,15 @@ func Module() module.Module {
 			})
 			x.ResolveClient(func(r *http.Request) httpx.Client { return m.rules.Client(r) }) // m.rules is set in Init
 			// The probe hosts answer as the main host (whoami).
+			probeLabels := [2]string{"IPv4 probe host", "IPv6 probe host"}
+			probeDetails := [2]string{"Detects client IPv4 address for access rules", "Detects client IPv6 address for access rules"}
 			for i := range 2 {
-				x.Host(func(s *settings.Snapshot) string { return probeHost(s, i) })
+				x.Host(module.HostSpec{
+					Label:  probeLabels[i],
+					Detail: probeDetails[i],
+					Page:   "/settings/proxy",
+					Host:   func(s *settings.Snapshot) string { return probeHost(s, i) },
+				})
 			}
 			x.Job(jobs.Job{Name: "network.presets", Every: checkEvery, Tick: func(ctx context.Context) error {
 				return m.rules.RefreshStale(ctx)

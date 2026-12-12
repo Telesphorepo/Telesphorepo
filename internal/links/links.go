@@ -72,7 +72,7 @@ func Module() module.Module {
 	return module.Module{
 		ID: "links", Title: "Download links",
 		Register: func(x *module.Extender) {
-			x.Settings(&settings.Group{ID: "links", Label: "Download links", Perm: perm.SettingsGeneral,
+			x.Settings(&settings.Group{ID: "links", Label: "Download links", Perm: perm.SettingsGeneral, Page: "/settings/sign-in",
 				Defs: []*settings.Def{TTL.Def(), MaxTTL.Def(), Secret.Def()},
 				Validate: func(d *settings.Draft, _ settings.Mode) error {
 					if TTL.Get(d.Next) > MaxTTL.Get(d.Next) {

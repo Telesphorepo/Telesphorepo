@@ -83,9 +83,10 @@ func TestServerPermissions(t *testing.T) {
 		}, true},
 		{"nexus.manage", []permRoute{
 			{http.MethodGet, "/api/nexus/sources", none, []int{http.StatusOK}, ""},
-			{http.MethodPatch, "/api/settings", func() any { return map[string]any{"nexus.sync_interval": "20m"} }, []int{http.StatusOK}, ""},
+			{http.MethodPatch, "/api/settings", func() any { return map[string]any{"nexus.redirects": true} }, []int{http.StatusOK}, ""},
 		}, true},
 		{"settings.general", []permRoute{
+			{http.MethodGet, "/api/domains", none, []int{http.StatusOK}, ""},
 			{http.MethodPatch, "/api/settings", func() any { return map[string]any{"session_ttl": "100h"} }, []int{http.StatusOK}, ""},
 			{http.MethodPut, "/api/identity/logo", func() any { return logo }, []int{http.StatusOK}, ""},
 			{http.MethodDelete, "/api/identity/logo", none, []int{http.StatusOK}, ""},

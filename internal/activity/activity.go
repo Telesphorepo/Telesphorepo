@@ -50,7 +50,7 @@ func Module() module.Module {
 			x.Permissions(perm.Subsystem{ID: "activity", Scope: perm.ScopeServer, Label: "Activity",
 				Help: "The audit log: who did what, when, and from which address."},
 				perm.Def{ID: PermRead, Label: "Read the audit log", Help: "See every event of the audit log, with the client addresses, and the download statistics.", SecondFactor: true})
-			x.Settings(&settings.Group{ID: "activity", Label: "Activity", Perm: perm.SettingsGeneral,
+			x.Settings(&settings.Group{ID: "activity", Label: "Retention", Perm: perm.SettingsGeneral, Page: "/settings/activity",
 				Defs: []*settings.Def{Retention.Def(), StatsRetention.Def()}})
 			x.Init(func(_ context.Context, host *module.Host) error {
 				h = host

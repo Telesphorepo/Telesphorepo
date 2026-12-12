@@ -154,7 +154,7 @@ type Source struct {
 	// number that switched over. The source is cut over when none copies any more.
 	Copying      int `json:"copying"`
 	SwitchedOver int `json:"switched_over"`
-	// SyncInterval is the live nexus.sync_interval in seconds.
+	// SyncInterval is this source's automatic sync interval in seconds (0 = manual only).
 	SyncInterval int64 `json:"sync_interval"`
 }
 
@@ -234,19 +234,35 @@ type SetReposInput struct {
 	Repos []Mapping `json:"repos"`
 }
 
-// NewSource is the body of a source create.
-type NewSource struct {
-	Name     string `json:"name"`
-	BaseURL  string `json:"base_url"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+// Default and minimum per-source sync interval in seconds (0 = manual only).
+const (
+	defaultSyncIntervalSeconds = 900
+	minSyncIntervalSeconds     = 60
+)
+
+func validateSyncInterval(sec int64) error {
+	if sec != 0 && sec < minSyncIntervalSeconds {
+		return fmt.Errorf("%w: sync_interval must be 0 (manual only) or at least 60 seconds", ErrInvalid)
+	}
+	return nil
 }
 
-// SourceUpdate changes the connection of a source. A nil field keeps its stored value.
+// NewSource is the body of a source create.
+type NewSource struct {
+	Name         string `json:"name"`
+	BaseURL      string `json:"base_url"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	SyncInterval *int64 `json:"sync_interval"`
+}
+
+// SourceUpdate changes the connection or sync schedule of a source. A nil field keeps its stored
+// value.
 type SourceUpdate struct {
-	BaseURL  *string `json:"base_url"`
-	Username *string `json:"username"`
-	Password *string `json:"password"`
+	BaseURL      *string `json:"base_url"`
+	Username     *string `json:"username"`
+	Password     *string `json:"password"`
+	SyncInterval *int64  `json:"sync_interval"`
 }
 
 func isUnique(err error) bool {
@@ -347,6 +363,13 @@ func (s *Service) CreateSource(ctx context.Context, userID int64, in NewSource) 
 	if !repos.NameRE.MatchString(in.Name) {
 		return nil, fmt.Errorf("%w: name must match %s", ErrInvalid, repos.NameRE)
 	}
+	interval := int64(defaultSyncIntervalSeconds)
+	if in.SyncInterval != nil {
+		if err := validateSyncInterval(*in.SyncInterval); err != nil {
+			return nil, err
+		}
+		interval = *in.SyncInterval
+	}
 	creds := Credentials{Username: in.Username, Password: in.Password}
 	baseURL, err := check(ctx, in.BaseURL, creds)
 	if err != nil {
@@ -365,8 +388,12 @@ func (s *Service) CreateSource(ctx context.Context, userID int64, in NewSource) 
 		if err != nil {
 			return err
 		}
-		return q.SetNexusSourceCredentials(ctx, dbq.SetNexusSourceCredentialsParams{
-			BaseUrl: baseURL, Credentials: s.settings.Encrypt(aad(id), plain), ID: id})
+		if err := q.SetNexusSourceCredentials(ctx, dbq.SetNexusSourceCredentialsParams{
+			BaseUrl: baseURL, Credentials: s.settings.Encrypt(aad(id), plain), ID: id}); err != nil {
+			return err
+		}
+		return q.UpsertNexusSourceSchedule(ctx, dbq.UpsertNexusSourceScheduleParams{
+			SourceID: id, SyncIntervalSeconds: interval, NextSyncAt: 0})
 	})
 	if isUnique(err) {
 		return nil, ErrExists
@@ -379,8 +406,8 @@ func (s *Service) CreateSource(ctx context.Context, userID int64, in NewSource) 
 	return s.Source(ctx, id)
 }
 
-// UpdateSource replaces the base URL or the credentials of a mirroring source after a
-// connection check with the new values.
+// UpdateSource updates the connection (after a live check) and/or the sync schedule of a mirroring
+// source. Updating only sync_interval skips the network check.
 func (s *Service) UpdateSource(ctx context.Context, id int64, in SourceUpdate) (*Source, error) {
 	row, err := sourceRow(dbq.New(s.db.R).GetNexusSource(ctx, id))
 	if err != nil {
@@ -389,36 +416,45 @@ func (s *Service) UpdateSource(ctx context.Context, id int64, in SourceUpdate) (
 	if row.State != StateMirroring {
 		return nil, ErrCutOver
 	}
-	var creds Credentials
-	if in.Username == nil || in.Password == nil {
-		plain, err := s.settings.Decrypt(aad(id), row.Credentials)
-		if err == nil {
-			err = json.Unmarshal(plain, &creds)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%w: the stored credentials cannot be read; give username and password", ErrInvalid)
+	if in.SyncInterval != nil {
+		if err := validateSyncInterval(*in.SyncInterval); err != nil {
+			return nil, err
 		}
 	}
-	if in.Username != nil {
-		creds.Username = *in.Username
-	}
-	if in.Password != nil {
-		creds.Password = *in.Password
-	}
+	connChanged := in.BaseURL != nil || in.Username != nil || in.Password != nil
 	baseURL := row.BaseUrl
-	if in.BaseURL != nil {
-		baseURL = *in.BaseURL
-	}
-	// The stored password goes only to the address it was given for.
-	if in.Password == nil && creds.Password != "" && !sameHost(row.BaseUrl, baseURL) {
-		return nil, fmt.Errorf("%w: give the password again for the new address of Nexus", ErrInvalid)
-	}
-	if baseURL, err = check(ctx, baseURL, creds); err != nil {
-		return nil, err
-	}
-	plain, err := json.Marshal(creds)
-	if err != nil {
-		return nil, err
+	var plain []byte
+	if connChanged {
+		var creds Credentials
+		if in.Username == nil || in.Password == nil {
+			dec, err := s.settings.Decrypt(aad(id), row.Credentials)
+			if err == nil {
+				err = json.Unmarshal(dec, &creds)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%w: the stored credentials cannot be read; give username and password", ErrInvalid)
+			}
+		}
+		if in.Username != nil {
+			creds.Username = *in.Username
+		}
+		if in.Password != nil {
+			creds.Password = *in.Password
+		}
+		if in.BaseURL != nil {
+			baseURL = *in.BaseURL
+		}
+		// The stored password goes only to the address it was given for.
+		if in.Password == nil && creds.Password != "" && !sameHost(row.BaseUrl, baseURL) {
+			return nil, fmt.Errorf("%w: give the password again for the new address of Nexus", ErrInvalid)
+		}
+		if baseURL, err = check(ctx, baseURL, creds); err != nil {
+			return nil, err
+		}
+		plain, err = json.Marshal(creds)
+		if err != nil {
+			return nil, err
+		}
 	}
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := dbq.New(tx)
@@ -429,32 +465,56 @@ func (s *Service) UpdateSource(ctx context.Context, id int64, in SourceUpdate) (
 		if cur.State != StateMirroring {
 			return ErrCutOver
 		}
-		return q.SetNexusSourceCredentials(ctx, dbq.SetNexusSourceCredentialsParams{
-			BaseUrl: baseURL, Credentials: s.settings.Encrypt(aad(id), plain), ID: id})
+		if connChanged {
+			if err := q.SetNexusSourceCredentials(ctx, dbq.SetNexusSourceCredentialsParams{
+				BaseUrl: baseURL, Credentials: s.settings.Encrypt(aad(id), plain), ID: id}); err != nil {
+				return err
+			}
+		}
+		if in.SyncInterval != nil {
+			interval := *in.SyncInterval
+			var nextSync int64
+			if interval > 0 {
+				if cur.LastSyncAt > 0 {
+					nextSync = cur.LastSyncAt + interval
+				} else if copying, err := q.CountCopyingNexusRepos(ctx, id); err == nil && copying > 0 {
+					nextSync = time.Now().Unix() + interval
+				}
+			}
+			if err := q.UpsertNexusSourceSchedule(ctx, dbq.UpsertNexusSourceScheduleParams{
+				SourceID: id, SyncIntervalSeconds: interval, NextSyncAt: nextSync}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.log.Info("nexus: source connection changed", "source", row.Name, "base_url", baseURL)
-	s.record(ctx, ActionSourceUpdate, row.Name, map[string]any{"id": id, "base_url": baseURL})
+	detail := map[string]any{"id": id, "base_url": baseURL}
+	if in.SyncInterval != nil {
+		detail["sync_interval"] = *in.SyncInterval
+	}
+	s.log.Info("nexus: source updated", "source", row.Name, "base_url", baseURL)
+	s.record(ctx, ActionSourceUpdate, row.Name, detail)
 	return s.Source(ctx, id)
 }
 
 // toSources converts rows, adds the newest sync of each and derives its status: one query each
-// for the newest syncs, their sums, their merges, the mapped repos and the switch-overs of every
-// row.
+// for the newest syncs, their sums, their merges, the mapped repos, the schedules and the
+// switch-overs of every row.
 func (s *Service) toSources(ctx context.Context, rows []dbq.NexusSource) ([]Source, error) {
 	out := make([]Source, 0, len(rows))
 	if len(rows) == 0 {
 		return out, nil
 	}
-	interval := s.interval()
 	q := dbq.New(s.db.R)
 	ids := make([]int64, len(rows))
 	for i, row := range rows {
 		ids[i] = row.ID
 	}
-	latest, err := q.ListLatestNexusSyncs(ctx, idsJSON(ids))
+	idJSON := idsJSON(ids)
+	latest, err := q.ListLatestNexusSyncs(ctx, idJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +530,7 @@ func (s *Service) toSources(ctx context.Context, rows []dbq.NexusSource) ([]Sour
 	for i := range syncs {
 		lastOf[syncs[i].SourceID] = &syncs[i]
 	}
-	mapped, err := q.CountNexusSourceRepos(ctx, idsJSON(ids))
+	mapped, err := q.CountNexusSourceRepos(ctx, idJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +538,7 @@ func (s *Service) toSources(ctx context.Context, rows []dbq.NexusSource) ([]Sour
 	for _, m := range mapped {
 		mappedOf[m.SourceID] = m
 	}
-	switched, err := q.CountNexusSwitchOvers(ctx, idsJSON(ids))
+	switched, err := q.CountNexusSwitchOvers(ctx, idJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -486,11 +546,25 @@ func (s *Service) toSources(ctx context.Context, rows []dbq.NexusSource) ([]Sour
 	for _, sw := range switched {
 		switchedOf[sw.SourceID] = sw.Switched
 	}
+	scheds, err := q.ListNexusSourceSchedules(ctx, idJSON)
+	if err != nil {
+		return nil, err
+	}
+	schedOf := make(map[int64]dbq.NexusSourceSchedule, len(scheds))
+	for _, sc := range scheds {
+		schedOf[sc.SourceID] = sc
+	}
 	for _, row := range rows {
+		intervalSec := int64(defaultSyncIntervalSeconds)
+		var nextEpoch int64
+		if sc, ok := schedOf[row.ID]; ok {
+			intervalSec = sc.SyncIntervalSeconds
+			nextEpoch = sc.NextSyncAt
+		}
 		src := Source{ID: row.ID, Name: row.Name, BaseURL: row.BaseUrl, State: row.State,
 			CreatedAt: time.Unix(row.CreatedAt, 0).UTC(), LastError: row.LastError,
 			CutoverSyncID: row.CutoverSyncID, CutoverFailed: row.CutoverFailed,
-			SyncInterval: int64(interval / time.Second), LastSync: lastOf[row.ID]}
+			SyncInterval: intervalSec, LastSync: lastOf[row.ID]}
 		m := mappedOf[row.ID]
 		src.RepoCount = int(m.Repos)
 		src.SwitchedOver = int(switchedOf[row.ID])
@@ -511,10 +585,15 @@ func (s *Service) toSources(ctx context.Context, rows []dbq.NexusSource) ([]Sour
 		default:
 			src.Status = StatusUpToDate
 		}
-		if row.State == StateMirroring && m.Repos > 0 && src.RunningSyncID == 0 {
-			next := time.Now().UTC()
-			if row.LastSyncAt > 0 {
-				next = time.Unix(row.LastSyncAt, 0).Add(interval).UTC()
+		if row.State == StateMirroring && m.Repos > 0 && src.RunningSyncID == 0 && intervalSec > 0 {
+			var next time.Time
+			switch {
+			case nextEpoch > 0:
+				next = time.Unix(nextEpoch, 0).UTC()
+			case row.LastSyncAt > 0:
+				next = time.Unix(row.LastSyncAt+intervalSec, 0).UTC()
+			default:
+				next = time.Now().UTC()
 			}
 			src.NextSyncAt = &next
 		}

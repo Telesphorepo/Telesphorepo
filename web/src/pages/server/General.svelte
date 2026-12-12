@@ -1,11 +1,9 @@
 <!--
-  General: the settings groups that no page of their own edits (their page is ""), each with the
-  label and the help the server gives: the server identity (name and logo), the public address and
-  limits, publishing lifetimes, Activity retention and the Nexus sync interval. A person sees the
-  groups whose permission they hold. Storage, Sign-in options and Network and proxy have their own
-  pages. One form saves them all, with a section per settings group; Server identity comes first.
-  The name saves with the form; the logo is its own action (LogoField) that applies at once.
-  Repository domains are edited on each repository's Overview (DomainsCard), not here.
+  General: the settings groups that belong to no dedicated page (their page is ""), each with the
+  label and the help the server gives: Server identity (name and logo) first, then server-wide
+  behavior (logging, request body limit, search indexing). Domains, Sign-in & security, Storage,
+  Network and proxy and Activity each own their own settings. The name saves with the form; the
+  logo is its own action (LogoField) that applies at once.
 -->
 <script lang="ts">
   import type { PageProps } from "$lib/router.svelte";
@@ -49,7 +47,7 @@
   <LogoField {id} disabled={s.locked} describedby={s.help ? `${id}-help` : undefined} onchange={settings.reload} />
 {/snippet}
 
-<PageHeader title="General" description="The server's name, logo and public address, and the limits and timings that apply everywhere." />
+<PageHeader title="General" description="The server's name, logo, logging and server-wide behavior." />
 
 {#if settings.loading && !settings.data}
   <Loading rows={8} />
@@ -59,6 +57,6 @@
   <CompactEmpty icon={SlidersIcon} text="This server has no general settings." />
 {:else}
   <FormPage>
-    <SettingsGroupForm settings={all} visible={(s) => s.key !== "repo_domains"} label="General settings" {sections} fields={{ server_logo: { control: logo } }} onSaved={saved} />
+    <SettingsGroupForm settings={all} label="General settings" {sections} fields={{ server_logo: { control: logo } }} onSaved={saved} />
   </FormPage>
 {/if}

@@ -1,26 +1,16 @@
 <!--
-  Activity (activity.read): what happened on the server, newest first, in one page with two
-  views. Events (the audit log) filter by what happened, by repository, by person and by time
-  (?area=&action=&repo=&actor=&when=&from=&to=): first the area (the subsystem that registers the
-  action), then one action of it, a repository picker, a person picker (GET /api/audit/people) and
-  a date range (Today, Last 7 days, Last 30 days, or Custom: from one day to another, both
-  included, in the reader's time zone); the active filters show as chips. The events are grouped
-  by day, each a row of the time of day, who acted and what happened as a sentence
-  (activity/EventRow, in the words of activity/wording.ts: the sentence and the fields of its
-  action), which opens its details in place; this is the only page that shows IP addresses.
-  Publish tokens (?view=publishing) lists every publish token that a device, a CI job or a person
-  got (the publish log), newest first: an icon of where it came from (a CI pipeline, a device, the
-  person), who in words, the repository and, for a CI job, its run in short ("acme/app · branch
-  main", the whole token subject in the tooltip), and at the end its state ("Active until 14:05",
-  "Expired 2 hours ago", "Closed 5 minutes ago") over when it was issued. It filters by repository
-  and by person (?repo=&actor=, GET /api/publish/log?repo=&user=), the filters both views share and
-  keep from one to the other.
+  Activity: what happened on the server, newest first, plus retention settings.
+  - Events (activity.read): the audit log, filtered by area/action, repository, person and time.
+  - Publish tokens (activity.read, ?view=publishing): every publish token issued on the server.
+  - Retention (settings.general, ?view=retention): how long audit events and download stats are kept.
+  Tabs show according to the caller's permissions, defaulting to the first visible tab.
 -->
 <script lang="ts">
   import { untrack, type Component } from "svelte";
   import type { PageProps } from "$lib/router.svelte";
   import { href, navigate, router } from "$lib/router.svelte";
-  import { api, type AuditEvent } from "$lib/api";
+  import { auth } from "$lib/auth.svelte";
+  import { api, type AuditEvent, type Settings, type SettingsMoveStarted } from "$lib/api";
   import { Keyset, RepoFormats, Resource } from "$lib/load.svelte";
   import { formatDateTime } from "$lib/format";
   import { subsystems } from "$lib/permissions";
@@ -35,6 +25,9 @@
   import PageHeader from "$lib/components/PageHeader.svelte";
   import TabNav from "$lib/components/TabNav.svelte";
   import Section from "$lib/components/Section.svelte";
+  import FormPage from "$lib/components/FormPage.svelte";
+  import SettingsGroupForm from "$lib/components/SettingsGroupForm.svelte";
+  import ErrorState from "$lib/components/ErrorState.svelte";
   import Toolbar from "$lib/components/Toolbar.svelte";
   import ItemList from "$lib/components/ItemList.svelte";
   import CompactEmpty from "$lib/components/CompactEmpty.svelte";
@@ -53,41 +46,52 @@
   import SourceMore from "$lib/components/SourceMore.svelte";
   import HistoryIcon from "@lucide/svelte/icons/history";
   import UploadIcon from "@lucide/svelte/icons/upload";
+  import ClockIcon from "@lucide/svelte/icons/clock";
 
   let { query }: PageProps = $props();
+
+  const canRead = $derived(auth.can("activity.read"));
+  const canGeneral = $derived(auth.can("settings.general"));
 
   type Area = { id: string; label: string; icon?: Component<{ class?: string }>; actions: { id: string; label: string }[] };
 
   // The icon of an area: the sidebar icon over the Settings page that one of its permissions
   // opens; an area of repository permissions takes the one over a repository's settings.
   function iconOf(perms: string[], scope: string): Area["icon"] {
-    const page = pages.find((p) => p.layout === "settings" && ((typeof p.access === "string" && perms.includes(p.access)) || (scope === "repo" && p.access === "repo")));
+    const page =
+      pages.find((p) => p.layout === "settings" && ((typeof p.access === "string" && perms.includes(p.access)) || (scope === "repo" && p.access === "repo"))) ??
+      pages.find((p) => p.layout === "settings" && typeof p.access === "object" && !Array.isArray(p.access) && perms.includes(p.access.any[0]));
     return page ? navPlace(page.path)?.item.nav?.icon : undefined;
   }
 
   // The actions that the modules register (GET /api/audit/actions), grouped by the permission
   // subsystem they belong to, in registry order.
-  const actions = new Resource(() => api.auditActions());
+  const actions = auth.can("activity.read") ? new Resource(() => api.auditActions()) : null;
   const areas = $derived.by(() => {
     const out: Area[] = [];
     for (const sub of subsystems()) {
-      const list = (actions.data ?? []).filter((a) => a.subsystem === sub.id);
+      const list = (actions?.data ?? []).filter((a) => a.subsystem === sub.id);
       if (list.length) out.push({ id: sub.id, label: sub.label, icon: iconOf(sub.permissions.map((p) => p.id), sub.scope), actions: list });
     }
     return out;
   });
-  const byId = $derived(new Map((actions.data ?? []).map((a) => [a.id, a])));
+  const byId = $derived(new Map((actions?.data ?? []).map((a) => [a.id, a])));
   const actionOf = (a: string) => byId.get(a);
   const actionText = (a: string) => actionOf(a)?.label ?? a;
   const areaOfAction = (a: string) => areas.find((x) => x.actions.some((y) => y.id === a));
 
-  const view = $derived(query.get("view") === "publishing" ? "publishing" : "events");
-  // The repository and the person filter both views; the others only the events.
+  const view = $derived.by((): "events" | "publishing" | "retention" => {
+    const raw = query.get("view");
+    if (raw === "retention" && canGeneral) return "retention";
+    if (raw === "publishing" && canRead) return "publishing";
+    return canRead ? "events" : "retention";
+  });
+  // The repository and the person filter both log views; the others only the events.
   const onEvents = $derived(view === "events");
   const action = $derived(onEvents ? (query.get("action") ?? "") : "");
-  const repo = $derived(query.get("repo") ?? "");
+  const repo = $derived(view !== "retention" ? (query.get("repo") ?? "") : "");
   const area = $derived(onEvents ? (areas.find((a) => a.id === query.get("area")) ?? (action ? areaOfAction(action) : undefined)) : undefined);
-  const actor = $derived(query.get("actor") ?? "");
+  const actor = $derived(view !== "retention" ? (query.get("actor") ?? "") : "");
   const when = $derived(onEvents ? parseWhen(query.get("when")) : "");
   const from = $derived(when === "custom" ? (query.get("from") ?? "") : "");
   const to = $derived(when === "custom" ? (query.get("to") ?? "") : "");
@@ -97,11 +101,31 @@
   const repoFormats = new RepoFormats();
   const formatOf = (name: string) => repoFormats.format(name);
 
-  const events = new Keyset((p) =>
-    api.audit({ action: action || undefined, repo: repo || undefined, actor: actor || undefined, ...bounds(when, from, to), ...p }),
+  const events = auth.can("activity.read")
+    ? new Keyset((p) =>
+        api.audit({ action: action || undefined, repo: repo || undefined, actor: actor || undefined, ...bounds(when, from, to), ...p }),
+      )
+    : null;
+  const sessions = auth.can("activity.read")
+    ? new Keyset((p) => api.publish.log({ repo: repo || undefined, user: actor || undefined, ...p }))
+    : null;
+  $effect(() => {
+    if (!events || !sessions) return;
+    repoFormats.want([repo, ...events.items.map((e) => e.repo ?? ""), ...sessions.items.map((s) => s.repo)]);
+  });
+
+  // Retention settings (page "/settings/activity").
+  const settings = auth.can("settings.general") ? new Resource(() => api.settings.get()) : null;
+  const retentionGroups = $derived(
+    (settings?.data?.groups ?? []).filter((g) => g.page === "/settings/activity" && g.settings.length > 0),
   );
-  const sessions = new Keyset((p) => api.publish.log({ repo: repo || undefined, user: actor || undefined, ...p }));
-  $effect(() => repoFormats.want([repo, ...events.items.map((e) => e.repo ?? ""), ...sessions.items.map((s) => s.repo)]));
+  const retentionSettings = $derived(retentionGroups.flatMap((g) => g.settings));
+  const retentionSections = $derived(retentionGroups.map((g) => ({ title: g.label, keys: g.settings.map((s) => s.key) })));
+  function savedRetention(result: Settings | SettingsMoveStarted) {
+    if (!settings) return;
+    if ("groups" in result) settings.data = result;
+    else settings.reload();
+  }
 
   // A filter change loads the first page again; the first run is the page's own load.
   let first = true;
@@ -116,7 +140,7 @@
       first = false;
       return;
     }
-    untrack(() => events.reload());
+    if (events) untrack(() => events.reload());
   });
   let firstSessions = true;
   $effect(() => {
@@ -126,7 +150,7 @@
       firstSessions = false;
       return;
     }
-    untrack(() => sessions.reload());
+    if (sessions) untrack(() => sessions.reload());
   });
 
   type Filters = { area?: string; action?: string; repo?: string; actor?: string; when?: When; from?: string; to?: string };
@@ -186,7 +210,7 @@
   }
   const days = $derived.by(() => {
     const out: { key: string; label: string; items: AuditEvent[] }[] = [];
-    for (const e of events.items) {
+    for (const e of events?.items ?? []) {
       const k = dayKey(e.at);
       let day = out[out.length - 1];
       if (!day || day.key !== k) out.push((day = { key: k, label: dayLabel(e.at), items: [] }));
@@ -199,17 +223,23 @@
   const timeOnly = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
   const dayAndTime = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const until = (iso: string) => (dayKey(iso) === dayKey(new Date().toISOString()) ? timeOnly : dayAndTime).format(new Date(iso));
+
+  const tabs = $derived([
+    ...(canRead
+      ? [
+          { label: "Events", href: href("/settings/activity", { repo, actor }), active: view === "events", icon: HistoryIcon },
+          { label: "Publish tokens", href: href("/settings/activity", { view: "publishing", repo, actor }), active: view === "publishing", icon: UploadIcon },
+        ]
+      : []),
+    ...(canGeneral ? [{ label: "Retention", href: href("/settings/activity", { view: "retention" }), active: view === "retention", icon: ClockIcon }] : []),
+  ]);
 </script>
 
-<PageHeader title="Activity" description="Sign-ins, publishes, deletes and changes on this server, with who did them and from where." />
+<PageHeader title="Activity" description="Sign-ins, publishes, deletes and changes on this server, with who did them, from where and how long logs are kept." />
 
-<TabNav
-  label="Activity"
-  items={[
-    { label: "Events", href: href("/settings/activity", { repo, actor }), active: view === "events", icon: HistoryIcon },
-    { label: "Publish tokens", href: href("/settings/activity", { view: "publishing", repo, actor }), active: view === "publishing", icon: UploadIcon },
-  ]}
-/>
+{#if tabs.length > 1}
+  <TabNav label="Activity" items={tabs} />
+{/if}
 
 {#snippet areaIcon(a: Area | undefined)}{#if a?.icon}<a.icon class="size-4" />{/if}{/snippet}
 {#snippet chosenArea()}{@render areaIcon(area)}{/snippet}
@@ -217,6 +247,19 @@
 {#snippet actorIcon()}<UserAvatar name={actor} />{/snippet}
 {#snippet calendarIcon()}<CalendarIcon class="size-4" />{/snippet}
 
+{#if view === "retention"}
+  {#if settings?.loading && !settings.data}
+    <Loading rows={4} />
+  {:else if settings?.error && !settings.data}
+    <ErrorState error={settings.error} onRetry={settings.reload} />
+  {:else if retentionSettings.length === 0}
+    <CompactEmpty icon={ClockIcon} text="This server has no activity retention settings." />
+  {:else}
+    <FormPage>
+      <SettingsGroupForm settings={retentionSettings} label="Retention settings" sections={retentionSections} onSaved={savedRetention} />
+    </FormPage>
+  {/if}
+{:else if events && sessions}
 <Section>
   <Toolbar>
     {#if onEvents}
@@ -303,7 +346,7 @@
         {/each}
       </div>
     </div>
-  {:else if (events.loading && events.items.length === 0) || (actions.loading && !actions.data)}
+  {:else if (events.loading && events.items.length === 0) || (actions?.loading && !actions.data)}
     <!-- The events wait for the actions too: their sentences and fields word them. -->
     <Loading rows={4} />
   {:else if events.error && events.items.length === 0}
@@ -379,3 +422,4 @@
   </ItemList>
 {/if}
 </Section>
+{/if}

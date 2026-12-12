@@ -74,7 +74,35 @@ var (
 	RepoDomains = List(&Def{Key: "repo_domains", Label: "Repository domains",
 		Help:      "Domains that each serve the files of one repository at their root, each as <domain>=<repository>, for example updater.example.com=releases. A domain only reads: GET and HEAD, with the same access as the repository's own address. Point the domain at this server first (DNS and the reverse proxy). Docker repositories cannot have one.",
 		Normalize: normalizeDomains, Validate: validDomains})
+	AliasDomains = List(&Def{Key: "alias_domains", Label: "Redirect domains",
+		Help:      "Additional domains (for example repo.example.org) that permanently redirect (308) GET and HEAD requests to the public base URL, keeping the path and query string. Point the domain at this server first.",
+		Normalize: normalizeHostList, Validate: validHostList})
 )
+
+// normalizeHostList puts each hostname in lower case, trimmed and without a trailing dot.
+func normalizeHostList(v any) any {
+	l, _ := v.([]string)
+	out := make([]string, 0, len(l))
+	for _, e := range l {
+		out = append(out, strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e)), "."))
+	}
+	return out
+}
+
+// validHostList checks that each entry is a DNS host name and listed once.
+func validHostList(v any) error {
+	seen := map[string]bool{}
+	for _, h := range v.([]string) {
+		switch {
+		case !DNSName(h):
+			return fmt.Errorf("%q is not a domain name (letters, digits and hyphens in dot-separated labels, no port)", h)
+		case seen[h]:
+			return fmt.Errorf("%s is listed twice", h)
+		}
+		seen[h] = true
+	}
+	return nil
+}
 
 // normalizeDomains puts each line of repo_domains in the form host=repo: lower case, without
 // spaces around the parts, without a trailing dot on the host.
@@ -146,6 +174,20 @@ var domainsView = NewView(func(s *Snapshot) map[string]string {
 // DomainsOf returns repo_domains of s: domain -> repo name. The caller must not change the map.
 func DomainsOf(s *Snapshot) map[string]string { return domainsView.Get(s) }
 
+// aliasesView is alias_domains as a set, built once per snapshot.
+var aliasesView = NewView(func(s *Snapshot) map[string]bool {
+	out := map[string]bool{}
+	for _, h := range AliasDomains.Get(s) {
+		if h != "" {
+			out[h] = true
+		}
+	}
+	return out
+})
+
+// AliasesOf returns alias_domains of s as a set. The caller must not change the map.
+func AliasesOf(s *Snapshot) map[string]bool { return aliasesView.Get(s) }
+
 // The limits of the server name and the logo.
 const (
 	MaxNameLength = 64
@@ -183,8 +225,8 @@ func validLogo(v any) error {
 	return nil
 }
 
-// validateGeneral checks the TLS files: both or neither, readable, and a pair that parses.
-func validateGeneral(d *Draft, _ Mode) error {
+// validateTLS checks the TLS files: both or neither, readable, and a pair that parses.
+func validateTLS(d *Draft, _ Mode) error {
 	cert, key := TLSCertFile.Get(d.Next), TLSKeyFile.Get(d.Next)
 	switch {
 	case cert == "" && key == "":
@@ -201,14 +243,43 @@ func validateGeneral(d *Draft, _ Mode) error {
 	return nil
 }
 
-// General returns the group "general": the settings of the kernel, edited with the permission
-// settings.general on Settings > General.
+// General returns the group "general": server identity, logging, JSON limits and index timing,
+// edited on Settings > General.
 func General() *Group {
 	return &Group{ID: "general", Label: "General", Perm: perm.SettingsGeneral, Defs: []*Def{
-		BaseURL.Def(), RepoDomains.Def(), LogLevel.Def(), MaxUploadSize.Def(), MaxJSONSize.Def(), CookieSecure.Def(), SessionTTL.Def(), SessionMaxAge.Def(),
-		IndexDebounce.Def(), IndexMaxDelay.Def(), BlobsGCGrace.Def(), UploadSessionTTL.Def(), DeleteWait.Def(), TLSCertFile.Def(), TLSKeyFile.Def(),
-		ServerName.Def(), ServerLogo.Def(),
-	}, Validate: validateGeneral}
+		ServerName.Def(), ServerLogo.Def(), LogLevel.Def(), MaxJSONSize.Def(), IndexDebounce.Def(), IndexMaxDelay.Def(),
+	}}
+}
+
+// Domains returns the group "domains": the public base URL, redirect aliases and repository
+// domains, edited on Settings > Domains (and each repository's Overview).
+func Domains() *Group {
+	return &Group{ID: "domains", Label: "Domains", Perm: perm.SettingsGeneral, Page: "/settings/domains", Defs: []*Def{
+		BaseURL.Def(), AliasDomains.Def(), RepoDomains.Def(),
+	}}
+}
+
+// Sessions returns the group "sessions": UI session cookies and lifetimes, edited on
+// Settings > Sign-in & security.
+func Sessions() *Group {
+	return &Group{ID: "sessions", Label: "Browser sessions", Perm: perm.SettingsGeneral, Page: "/settings/sign-in", Defs: []*Def{
+		CookieSecure.Def(), SessionTTL.Def(), SessionMaxAge.Def(),
+	}}
+}
+
+// StorageLimits returns the group "storage_limits": upload size, resumable uploads, blob GC and
+// background deletes, edited on Settings > Storage.
+func StorageLimits() *Group {
+	return &Group{ID: "storage_limits", Label: "Uploads and cleanup", Perm: perm.SettingsGeneral, Page: "/settings/storage", Defs: []*Def{
+		MaxUploadSize.Def(), UploadSessionTTL.Def(), BlobsGCGrace.Def(), DeleteWait.Def(),
+	}}
+}
+
+// TLS returns the group "tls": server TLS certificate and key, edited on Settings > Network and proxy.
+func TLS() *Group {
+	return &Group{ID: "tls", Label: "TLS certificate", Perm: perm.SettingsGeneral, Page: "/settings/proxy", Defs: []*Def{
+		TLSCertFile.Def(), TLSKeyFile.Def(),
+	}, Validate: validateTLS}
 }
 
 // Level returns the log level of log.level.

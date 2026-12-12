@@ -15,7 +15,9 @@
   import { untrack } from "svelte";
   import { toast } from "svelte-sonner";
   import type { PageProps } from "$lib/router.svelte";
-  import { api, ApiError, errorMessage, type ProxyCandidate, type Setting, type TrustedProxyLists } from "$lib/api";
+  import { href } from "$lib/router.svelte";
+  import { auth } from "$lib/auth.svelte";
+  import { api, ApiError, errorMessage, type ProxyCandidate, type Setting, type Settings, type SettingsMoveStarted, type TrustedProxyLists } from "$lib/api";
   import { Resource, listOf } from "$lib/load.svelte";
   import { Draft } from "$lib/unsaved.svelte";
   import { count } from "$lib/words";
@@ -24,8 +26,10 @@
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
   import PageHeader from "$lib/components/PageHeader.svelte";
+  import TabNav from "$lib/components/TabNav.svelte";
   import FormPage from "$lib/components/FormPage.svelte";
   import FormSection from "$lib/components/FormSection.svelte";
+  import SettingsGroupForm from "$lib/components/SettingsGroupForm.svelte";
   import ItemList from "$lib/components/ItemList.svelte";
   import RangeGrid from "$lib/components/RangeGrid.svelte";
   import CopyButton from "$lib/components/CopyButton.svelte";
@@ -42,23 +46,42 @@
   import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
   import WaypointsIcon from "@lucide/svelte/icons/waypoints";
   import ListIcon from "@lucide/svelte/icons/list";
+  import LockIcon from "@lucide/svelte/icons/lock";
 
-  let {}: PageProps = $props();
+  let { query }: PageProps = $props();
+
+  const canNetwork = $derived(auth.can("network.manage"));
+  const canGeneral = $derived(auth.can("settings.general"));
+  const tab = $derived<"proxy" | "tls">(query.get("tab") === "tls" && canGeneral ? "tls" : canNetwork ? "proxy" : "tls");
+  const tabs = $derived([
+    ...(canNetwork ? [{ label: "Reverse proxy", href: href("/settings/proxy"), active: tab === "proxy", icon: WaypointsIcon }] : []),
+    ...(canGeneral ? [{ label: "TLS & direct uploads", href: href("/settings/proxy", { tab: "tls" }), active: tab === "tls", icon: LockIcon }] : []),
+  ]);
 
   const id = $props.id();
   const settings = new Resource(() => api.settings.get());
-  const candidates = new Resource(() => api.network.proxyCandidates());
-  const trusted = new Resource(() => api.trustedProxies.get());
-  const ipLists = new Resource(() => api.ipLists.list());
-  const cloudflareID = $derived(ipLists.data?.find((l) => l.name === "cloudflare")?.id ?? 0);
+  const candidates = auth.can("network.manage") ? new Resource(() => api.network.proxyCandidates()) : null;
+  const trusted = auth.can("network.manage") ? new Resource(() => api.trustedProxies.get()) : null;
+  const ipLists = auth.can("network.manage") ? new Resource(() => api.ipLists.list()) : null;
+  const cloudflareID = $derived(ipLists?.data?.find((l) => l.name === "cloudflare")?.id ?? 0);
   // Cloudflare named by TR_TRUSTED_PROXIES: it changes only with the environment.
-  const envCloudflare = $derived(!!trusted.data?.env_lists.includes("cloudflare"));
+  const envCloudflare = $derived(!!trusted?.data?.env_lists.includes("cloudflare"));
 
   const all = $derived((settings.data?.groups ?? []).flatMap((g) => g.settings));
   const setting = $derived<Setting | undefined>(all.find((s) => s.key === "trusted_proxies"));
   const baseURL = $derived(String(all.find((s) => s.key === "base_url")?.value ?? ""));
   const locked = $derived(!!setting?.locked);
   const probeSetting = $derived<Setting | undefined>(all.find((s) => s.key === "network.probe_hosts"));
+
+  const tlsGroups = $derived(
+    (settings.data?.groups ?? []).filter((g) => g.page === "/settings/proxy" && g.id !== "network" && g.settings.length > 0),
+  );
+  const tlsSettings = $derived(tlsGroups.flatMap((g) => g.settings));
+  const tlsSections = $derived(tlsGroups.map((g) => ({ title: g.label, keys: g.settings.map((s) => s.key) })));
+  function savedTLS(result: Settings | SettingsMoveStarted) {
+    if ("groups" in result) settings.data = result;
+    else settings.reload();
+  }
 
   // What the page edits: the literal entries of the setting (private and addresses), the IP
   // lists that the trusted proxies include, by id, and the two probe hosts. `lists` keeps the
@@ -80,14 +103,14 @@
   const probeHosts = (v: Value): string[] => (v.v4.trim() || v.v6.trim() ? [v.v4.trim(), v.v6.trim()] : []);
   const literals = (v: Value): string[] => [...(v.local ? ["private"] : []), ...v.custom];
   const listIDs = (v: Value): number[] => [...(v.cloudflare && cloudflareID ? [cloudflareID] : []), ...v.lists];
-  const listName = (id: number) => trusted.data?.lists.find((l) => l.id === id)?.name ?? ipLists.data?.find((l) => l.id === id)?.name ?? String(id);
+  const listName = (id: number) => trusted?.data?.lists.find((l) => l.id === id)?.name ?? ipLists?.data?.find((l) => l.id === id)?.name ?? String(id);
   const same = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
   let draft = $state<Draft<Value> | null>(null);
   $effect(() => {
     const v = setting?.value;
-    const t = trusted.data;
-    const loaded = !!ipLists.data;
+    const t = trusted?.data;
+    const loaded = !!ipLists?.data;
     if (setting && t && loaded) untrack(() => (draft = new Draft(split(v, t, probeSetting?.value))));
   });
 
@@ -141,7 +164,7 @@
     else draft.value.custom = draft.value.custom.filter((a) => a !== e.value);
   }
 
-  const detected = $derived(candidates.data ?? []);
+  const detected = $derived(candidates?.data ?? []);
 
   // --- save: asks first, because every address rule and Activity depend on it ---
   let confirmOpen = $state(false);
@@ -157,7 +180,7 @@
     if (added.length) out.push(`Trusts ${added.join(", ")}`);
     if (removed.length) out.push(`Stops trusting ${removed.join(", ")}`);
     if (out.length) {
-      if (literals(v).length === 0 && listIDs(v).length === 0 && !trusted.data?.env_lists.length)
+      if (literals(v).length === 0 && listIDs(v).length === 0 && !trusted?.data?.env_lists.length)
         out.push("Trusts no proxy: the server uses the address of the direct connection");
       out.push("Changes the visitor address that allowed networks, sign-in limits and Activity use");
     }
@@ -181,8 +204,8 @@
     draft.commit();
     customOpen = false;
     toast.success("Saved the network settings");
-    trusted.reload();
-    candidates.reload();
+    trusted?.reload();
+    candidates?.reload();
   }
 
   const host = $derived.by(() => {
@@ -195,22 +218,38 @@
   const caddyfile = $derived(`${host} {\n\treverse_proxy localhost:8080\n}`);
 </script>
 
-<PageHeader title="Network and proxy" description="How the server finds each visitor's address when a proxy sits in front of it." />
+<PageHeader title="Network and proxy" description="Reverse proxy trust, visitor address probes, TLS certificates and direct upload endpoints." />
 
-{#if (settings.loading && !settings.data) || (trusted.loading && !trusted.data) || (ipLists.loading && !ipLists.data)}
+{#if tabs.length > 1}
+  <TabNav label="Network and proxy" items={tabs} />
+{/if}
+
+{#if tab === "tls"}
+  {#if settings.loading && !settings.data}
+    <Loading rows={6} />
+  {:else if settings.error && !settings.data}
+    <ErrorState error={settings.error} onRetry={settings.reload} />
+  {:else if tlsSettings.length === 0}
+    <CompactEmpty icon={LockIcon} text="No TLS or direct upload settings are available." />
+  {:else}
+    <FormPage>
+      <SettingsGroupForm settings={tlsSettings} label="TLS and direct upload settings" sections={tlsSections} onSaved={savedTLS} />
+    </FormPage>
+  {/if}
+{:else if (settings.loading && !settings.data) || (trusted && trusted.loading && !trusted.data) || (ipLists && ipLists.loading && !ipLists.data)}
   <Loading rows={6} />
 {:else if settings.error && !settings.data}
   <ErrorState error={settings.error} onRetry={settings.reload} />
-{:else if trusted.error && !trusted.data}
+{:else if trusted && trusted.error && !trusted.data}
   <ErrorState error={trusted.error} onRetry={trusted.reload} />
-{:else if ipLists.error && !ipLists.data}
+{:else if ipLists && ipLists.error && !ipLists.data}
   <ErrorState error={ipLists.error} onRetry={ipLists.reload} />
 {:else if !setting || !draft}
   <ErrorState error="The server sent no trusted proxies setting." onRetry={settings.reload} />
 {:else}
   {@const v = draft.value}
   <FormPage>
-    {#if detected.length}
+    {#if detected.length && candidates}
       <FormSection title="Detected proxies" description="These addresses sent forwarded headers, but the server does not trust them. Trust one only if it is your proxy.">
         <ItemList source={listOf(candidates)} caption="Detected proxies" key={(c) => c.address}>
           {#snippet title(c)}<span class="tabular-nums">{c.address}</span>{/snippet}

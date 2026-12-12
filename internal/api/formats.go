@@ -45,6 +45,8 @@ type formatJSON struct {
 	// Publish is the publish category: "cli" (telesphorepo publish in the project folder) or
 	// "helper" (the native command of the tool, through a credential helper of the CLI).
 	Publish string `json:"publish"`
+	// RepoRooted is true when read routes live under /<format>/<repo>/ (eligible for repository domains).
+	RepoRooted bool `json:"repo_rooted"`
 }
 
 type configJSON struct {
@@ -118,6 +120,7 @@ func (a *API) formatOf(f *format.Spec) formatJSON {
 		Labels: labelsJSON{ArtifactKinds: f.UI.ArtifactKinds, ArtifactName: f.UI.ArtifactName, Tools: a.toolLabels(f),
 			InstallHeading: f.UI.InstallHeading, BuildFiles: f.UI.BuildFiles},
 		ImportSources: []string{}, Tools: []toolJSON{}, Publish: f.PublishCategory(),
+		RepoRooted:    a.h.API != nil && a.h.API.RepoRooted != nil && a.h.API.RepoRooted(f.Name),
 	}
 	if len(fj.Config.Default) == 0 {
 		fj.Config.Default = json.RawMessage("{}")

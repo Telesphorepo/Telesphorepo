@@ -108,8 +108,10 @@ func Module() module.Module {
 				Allow: map[string]string{
 					"CatalogPage": "the scans are of its own recursive CTE, a row per repo it reaches; every table read is a seek of the docker_images primary key",
 				}})
-			x.Settings(&settings.Group{ID: "docker", Label: "Docker", Perm: perm.SettingsGeneral,
-				Defs: []*settings.Def{DirectUploads.Def(), UploadURL.Def(), LinkGrace.Def()}, Validate: validate})
+			x.Settings(&settings.Group{ID: "docker_uploads", Label: "Docker direct uploads", Perm: perm.SettingsGeneral, Page: "/settings/proxy",
+				Defs: []*settings.Def{DirectUploads.Def(), UploadURL.Def()}, Validate: validate})
+			x.Settings(&settings.Group{ID: "docker_cleanup", Label: "Docker layer cleanup", Perm: perm.SettingsGeneral, Page: "/settings/storage",
+				Defs: []*settings.Def{LinkGrace.Def()}})
 			x.Init(func(ctx context.Context, h *module.Host) error {
 				f.h = h
 				h.Repos.OnPurge(purge(dbq.New(h.DB.W))) // empties the module's rows of a repo in batches before the repo row goes
@@ -120,11 +122,16 @@ func Module() module.Module {
 			})
 			x.RootPrefix("/v2/")
 			// The upload host answers as the main host (ORAS and Helm push to it by name).
-			x.Host(func(s *settings.Snapshot) string {
-				if u, ok := urlOf(UploadURL.Get(s)); ok {
-					return strings.ToLower(u.Hostname())
-				}
-				return ""
+			x.Host(module.HostSpec{
+				Label:  "Docker upload host",
+				Detail: "Direct image layer uploads bypassing the proxy",
+				Page:   "/settings/proxy?tab=tls",
+				Host: func(s *settings.Snapshot) string {
+					if u, ok := urlOf(UploadURL.Get(s)); ok {
+						return strings.ToLower(u.Hostname())
+					}
+					return ""
+				},
 			})
 			x.Routes(f.apiRoutes)
 			x.Format(format.Spec{

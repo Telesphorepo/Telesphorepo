@@ -14,7 +14,11 @@
   import { toast } from "svelte-sonner";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
+  import HardDriveIcon from "@lucide/svelte/icons/hard-drive";
+  import SlidersIcon from "@lucide/svelte/icons/sliders-horizontal";
   import type { PageProps } from "$lib/router.svelte";
+  import { href } from "$lib/router.svelte";
+  import { auth } from "$lib/auth.svelte";
   import { api, errorMessage, type Move, type MoveFailure, type Setting, type Settings, type SettingsMoveStarted } from "$lib/api";
   import { Keyset, Resource } from "$lib/load.svelte";
   import { formatCount, formatEvery, formatSpan } from "$lib/format";
@@ -24,12 +28,14 @@
   import { Button } from "$lib/components/ui/button";
   import * as Alert from "$lib/components/ui/alert";
   import PageHeader from "$lib/components/PageHeader.svelte";
+  import TabNav from "$lib/components/TabNav.svelte";
   import FormPage from "$lib/components/FormPage.svelte";
   import Section from "$lib/components/Section.svelte";
   import StatusBadge from "$lib/components/StatusBadge.svelte";
   import ConnectionTest, { type TestResult as ConnectionResult } from "$lib/components/ConnectionTest.svelte";
   import ItemList from "$lib/components/ItemList.svelte";
   import CopyButton from "$lib/components/CopyButton.svelte";
+  import CompactEmpty from "$lib/components/CompactEmpty.svelte";
   import Loading from "$lib/components/Loading.svelte";
   import ErrorState from "$lib/components/ErrorState.svelte";
   import RelativeTime from "$lib/components/RelativeTime.svelte";
@@ -37,15 +43,33 @@
   import SettingsGroupForm, { type Draft } from "$lib/components/SettingsGroupForm.svelte";
   import { cn } from "$lib/utils";
 
-  let {}: PageProps = $props();
+  let { query }: PageProps = $props();
+
+  const canStorage = $derived(auth.can("storage.manage"));
+  const canGeneral = $derived(auth.can("settings.general"));
+  const tab = $derived<"location" | "limits">(query.get("tab") === "limits" && canGeneral ? "limits" : canStorage ? "location" : "limits");
+  const tabs = $derived([
+    ...(canStorage ? [{ label: "Location", href: href("/settings/storage"), active: tab === "location", icon: HardDriveIcon }] : []),
+    ...(canGeneral ? [{ label: "Uploads & cleanup", href: href("/settings/storage", { tab: "limits" }), active: tab === "limits", icon: SlidersIcon }] : []),
+  ]);
 
   const settings = new Resource(() => api.settings.get());
-  const current = new Resource(() => api.moves.current());
+  const current = auth.can("storage.manage") ? new Resource(() => api.moves.current()) : null;
   const group = $derived(settings.data?.groups.find((g) => g.id === "storage"));
+  const limitGroups = $derived(
+    (settings.data?.groups ?? []).filter((g) => g.page === "/settings/storage" && g.id !== "storage" && g.settings.length > 0),
+  );
+  const limitSettings = $derived(limitGroups.flatMap((g) => g.settings));
+  const limitSections = $derived(limitGroups.map((g) => ({ title: g.label, keys: g.settings.map((s) => s.key) })));
+
+  function savedLimits(result: Settings | SettingsMoveStarted) {
+    if ("groups" in result) settings.data = result;
+    else settings.reload();
+  }
 
   let move = $state<Move | null>(null);
   $effect(() => {
-    if (current.data !== undefined) move = current.data;
+    if (current && current.data !== undefined) move = current.data;
   });
   // The form filled with the target of an ended move, to try it again with changes.
   let changing = $state(false);
@@ -282,7 +306,11 @@
   };
 </script>
 
-<PageHeader title="Storage" description="Where the stored files live: a folder on this server or an S3-compatible bucket." />
+<PageHeader title="Storage" description="Where stored files live, upload limits and background cleanup." />
+
+{#if tabs.length > 1}
+  <TabNav label="Storage" items={tabs} />
+{/if}
 
 {#snippet formFor(list: Setting[], retrying: boolean)}
   <FormPage>
@@ -304,11 +332,23 @@
   </FormPage>
 {/snippet}
 
-{#if (settings.loading && !settings.data) || (current.loading && current.data === undefined && !current.error)}
+{#if tab === "limits"}
+  {#if settings.loading && !settings.data}
+    <Loading rows={6} />
+  {:else if settings.error && !settings.data}
+    <ErrorState error={settings.error} onRetry={settings.reload} />
+  {:else if limitSettings.length === 0}
+    <CompactEmpty icon={SlidersIcon} text="No upload or cleanup settings are available." />
+  {:else}
+    <FormPage>
+      <SettingsGroupForm settings={limitSettings} label="Upload and cleanup settings" sections={limitSections} onSaved={savedLimits} />
+    </FormPage>
+  {/if}
+{:else if (settings.loading && !settings.data) || (current && current.loading && current.data === undefined && !current.error)}
   <Loading rows={6} />
 {:else if settings.error && !settings.data}
   <ErrorState error={settings.error} onRetry={settings.reload} />
-{:else if current.error && current.data === undefined}
+{:else if current && current.error && current.data === undefined}
   <ErrorState error={current.error} title="The storage move did not load" onRetry={current.reload} />
 {:else if !group}
   <ErrorState error="The server sent no storage settings." onRetry={settings.reload} />

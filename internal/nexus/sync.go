@@ -44,8 +44,8 @@ const (
 	retryDelay  = 2 * time.Second
 )
 
-// schedulerTick is the longest wait between two scheduler checks; a shorter
-// nexus.sync_interval checks at that interval.
+// schedulerTick is the interval at which the scheduler checks nexus_source_schedules_due for due
+// sources.
 const schedulerTick = time.Minute
 
 // dueBatch is the number of due sources the scheduler starts per check.
@@ -168,15 +168,14 @@ func (s *Service) Resume(ctx context.Context) error {
 	return nil
 }
 
-// Schedule starts a sync of every mirroring source whose last sync ended more than
-// nexus.sync_interval ago, until ctx ends. It reads the interval from the live settings at each
-// check.
+// Schedule starts a sync of every mirroring source whose next scheduled sync is due, until ctx
+// ends. Each source has its own sync interval in nexus_source_schedules (0 = manual only).
 func (s *Service) Schedule(ctx context.Context) {
+	t := time.NewTicker(schedulerTick)
+	defer t.Stop()
 	for {
-		t := time.NewTimer(min(s.interval(), schedulerTick))
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return
 		case <-t.C:
 		}
@@ -184,13 +183,8 @@ func (s *Service) Schedule(ctx context.Context) {
 	}
 }
 
-func (s *Service) interval() time.Duration {
-	return SyncInterval.Get(s.settings.Current())
-}
-
 func (s *Service) startDue(ctx context.Context) {
-	cutoff := time.Now().Add(-s.interval()).Unix()
-	ids, err := dbq.New(s.db.R).ListDueNexusSources(ctx, dbq.ListDueNexusSourcesParams{Cutoff: cutoff, Limit: dueBatch})
+	ids, err := dbq.New(s.db.R).ListDueNexusSources(ctx, dbq.ListDueNexusSourcesParams{Now: time.Now().Unix(), Limit: dueBatch})
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("nexus: cannot list due sources", "error", err.Error())
@@ -679,7 +673,10 @@ func (s *Service) finish(ctx context.Context, id, sourceID int64, state, msg, li
 		if err := writeLog(ctx, q, id, "", level, line); err != nil {
 			return err
 		}
-		return q.SetNexusSourceSynced(ctx, dbq.SetNexusSourceSyncedParams{LastSyncAt: now, LastError: msg, ID: sourceID})
+		if err := q.SetNexusSourceSynced(ctx, dbq.SetNexusSourceSyncedParams{LastSyncAt: now, LastError: msg, ID: sourceID}); err != nil {
+			return err
+		}
+		return q.AdvanceNexusSourceSchedule(ctx, dbq.AdvanceNexusSourceScheduleParams{Now: now, SourceID: sourceID})
 	})
 }
 
@@ -736,13 +733,22 @@ func (s *Service) switchOver(ctx context.Context, id, sourceID, failedFiles int6
 			if _, err := q.CutOverNexusSource(ctx, dbq.CutOverNexusSourceParams{CutoverSyncID: id, CutoverFailed: failedFiles, ID: sourceID}); err != nil {
 				return err
 			}
+			if err := q.ClearNexusSourceNextSync(ctx, sourceID); err != nil {
+				return err
+			}
 			cut = true
 			msg += " Every repository switched over, so the server deleted the saved Nexus password."
 		}
 		if err := writeLog(ctx, q, id, "", LevelInfo, msg); err != nil {
 			return err
 		}
-		return q.SetNexusSourceSynced(ctx, dbq.SetNexusSourceSyncedParams{LastSyncAt: now, ID: sourceID})
+		if err := q.SetNexusSourceSynced(ctx, dbq.SetNexusSourceSyncedParams{LastSyncAt: now, ID: sourceID}); err != nil {
+			return err
+		}
+		if !cut {
+			return q.AdvanceNexusSourceSchedule(ctx, dbq.AdvanceNexusSourceScheduleParams{Now: now, SourceID: sourceID})
+		}
+		return nil
 	})
 	return cut, err
 }

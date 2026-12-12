@@ -382,8 +382,31 @@
     picked = new Set([...picked, ...chosen]);
   }
 
-  // --- the connection ---
-  type Conn = { base_url: string; username: string; password: string };
+  // --- the connection & sync schedule ---
+  const schedulePresets = [
+    { value: "0", label: "Manual only" },
+    { value: "300", label: "Every 5 minutes" },
+    { value: "900", label: "Every 15 minutes" },
+    { value: "1800", label: "Every 30 minutes" },
+    { value: "3600", label: "Every hour" },
+    { value: "21600", label: "Every 6 hours" },
+    { value: "86400", label: "Every 24 hours" },
+    { value: "custom", label: "Custom (minutes)" },
+  ];
+  const presetValues = new Set(schedulePresets.filter((p) => p.value !== "custom").map((p) => p.value));
+  const scheduleFromSeconds = (sec: number) => {
+    const key = String(sec);
+    if (presetValues.has(key)) return { schedule: key, custom_minutes: String(Math.max(1, Math.round((sec || 900) / 60))) };
+    return { schedule: "custom", custom_minutes: String(Math.max(1, Math.round(sec / 60))) };
+  };
+  const secondsFromSchedule = (c: { schedule: string; custom_minutes: string }): number => {
+    if (c.schedule !== "custom") return Number(c.schedule);
+    const mins = Number(c.custom_minutes);
+    if (!Number.isFinite(mins) || !Number.isInteger(mins) || mins < 1) return -1;
+    return mins * 60;
+  };
+
+  type Conn = { base_url: string; username: string; password: string; schedule: string; custom_minutes: string };
   let draft = $state<Draft<Conn> | null>(null);
   let inited = false;
   let wasMirroring = false;
@@ -399,7 +422,9 @@
       wasMirroring = data.state === "mirroring";
       if (!inited || !dirty || data.running_sync_id) initPicks(data);
       inited = true;
-      if (!draft || draft.count === 0) draft = new Draft({ base_url: data.base_url, username: "", password: "" });
+      if (!draft || draft.count === 0) {
+        draft = new Draft({ base_url: data.base_url, username: "", password: "", ...scheduleFromSeconds(data.sync_interval) });
+      }
     });
   });
 
@@ -408,12 +433,16 @@
     const v = draft.value;
     const was = draft.saved;
     if ((v.username === "") !== (v.password === "")) throw new Error("Enter both the username and the password, or neither to keep the saved ones.");
+    const nextSec = secondsFromSchedule(v);
+    if (nextSec < 0) throw new Error("Enter a whole number of minutes (at least 1).");
+    const prevSec = secondsFromSchedule(was);
     await api.nexus.update(id, {
       base_url: v.base_url.trim() !== was.base_url ? v.base_url.trim() : undefined,
       username: v.username || undefined,
       password: v.password || undefined,
+      sync_interval: nextSec !== prevSec ? nextSec : undefined,
     });
-    draft.commit({ base_url: v.base_url.trim(), username: "", password: "" });
+    draft.commit({ base_url: v.base_url.trim(), username: "", password: "", ...scheduleFromSeconds(nextSec) });
     toast.success(`Saved ${d.name}`);
     source.reload();
   }
@@ -866,10 +895,10 @@
           <p class="text-sm text-pretty text-muted-foreground">
             {#if redirectsOn}
               Nexus URL redirects are on: builds still downloading from <code class="font-mono text-xs">/repository/&lt;name&gt;/…</code> keep working.
-              <a class={link} href={href("/settings/nexus")}>Manage redirects</a>
+              <a class={link} href={href("/settings/domains")}>Manage in Domains</a>
             {:else}
               Still have builds downloading from <code class="font-mono text-xs">/repository/&lt;name&gt;/…</code>?
-              <a class={link} href={href("/settings/nexus")}>Turn on Nexus URL redirects</a> to keep serving those downloads indefinitely while clients update.
+              <a class={link} href={href("/settings/domains")}>Turn on Nexus URL redirects in Domains</a> to keep serving those downloads indefinitely while clients update.
             {/if}
           </p>
         {/if}
@@ -994,8 +1023,11 @@
   <Section title="Syncs">
     {#if mirroring}
       <p class="mb-4 text-meta text-muted-foreground">
-        This server checks Nexus for new files every {formatEvery(d.sync_interval)}.
-        <a class={link} href={href("/settings/general")}>Change the interval</a>
+        {#if d.sync_interval === 0}
+          Automatic syncs are off for this server (manual sync only).
+        {:else}
+          This server checks {d.name} for new files every {formatEvery(d.sync_interval)}.
+        {/if}
       </p>
     {/if}
     <ItemList source={syncs} caption="Syncs" key={(s) => s.id} href={syncHref} selected={(s) => s.id === shown}>
@@ -1018,8 +1050,36 @@
 
   {#if mirroring}
     <FormPage>
-      <FormSection title="Connection">
+      <FormSection title="Connection & schedule">
         <FormGrid>
+          <FormRow label="Sync schedule" for="{fid}-schedule" help="How often this server automatically checks this Nexus instance for new files.">
+            <div class="flex flex-wrap items-center gap-2">
+              <Select.Root type="single" value={v.schedule} onValueChange={(val) => (v.schedule = val)}>
+                <Select.Trigger id="{fid}-schedule" class="w-52" aria-label="Sync schedule">
+                  <span class="truncate">{schedulePresets.find((p) => p.value === v.schedule)?.label ?? "Custom (minutes)"}</span>
+                </Select.Trigger>
+                <Select.Content>
+                  {#each schedulePresets as p (p.value)}
+                    <Select.Item value={p.value} label={p.label} />
+                  {/each}
+                </Select.Content>
+              </Select.Root>
+              {#if v.schedule === "custom"}
+                <div class="flex items-center gap-2">
+                  <Input
+                    id="{fid}-custom-min"
+                    type="number"
+                    min={1}
+                    step={1}
+                    class="w-24 tabular-nums"
+                    aria-label="Custom sync interval in minutes"
+                    bind:value={v.custom_minutes}
+                  />
+                  <span class="text-meta text-muted-foreground">minutes</span>
+                </div>
+              {/if}
+            </div>
+          </FormRow>
           <FormRow label="Address" for="{fid}-url">
             <Input id="{fid}-url" type="url" bind:value={v.base_url} />
           </FormRow>

@@ -271,17 +271,15 @@ func RunWith(ctx context.Context, boot *config.Boot, opts Options) error {
 	defer k.Jobs.Stop()
 	// The repo domains answer before any Init: the edge module reads them when it starts on its
 	// saved state.
-	var extraHosts []func(*settings.Snapshot) string
+	var extraHosts []module.HostSpec
 	var domainPaths []string
-	var hostHandlers []module.HostHandler
 	for _, m := range b.Manifests {
 		extraHosts = append(extraHosts, m.Hosts...)
 		domainPaths = append(domainPaths, m.DomainPaths...)
-		hostHandlers = append(hostHandlers, m.HostHandlers...)
 	}
-	hostCheck := newHosts(set, k.Repos, b.Formats, extraHosts, domainPaths, hostHandlers)
+	hostCheck := newHosts(set, k.Repos, b.Formats, extraHosts, domainPaths)
 	k.RepoDomains = hostCheck.domains
-	k.HostConflict = hostCheck.conflict
+	k.ServiceHosts = hostCheck.serviceHosts
 	shared := module.NewShared()
 	hosts := make([]*module.Host, len(b.Manifests))
 	for i, m := range b.Manifests {
@@ -342,7 +340,7 @@ func RunWith(ctx context.Context, boot *config.Boot, opts Options) error {
 	mux.Kernel("/", web.Handler())
 	k.API.RepoRooted = mux.RepoRooted
 	hostCheck.attach(mux)
-	set.AddCheck("general", hostCheck.checkDomains)
+	set.AddCheck("domains", hostCheck.checkDomains)
 	hostCheck.warnShadowed(log, set.Current())
 	set.Subscribe(func(_, new *settings.Snapshot) { hostCheck.warnShadowed(log, new) })
 

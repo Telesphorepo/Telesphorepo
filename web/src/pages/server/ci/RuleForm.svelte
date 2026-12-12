@@ -442,7 +442,7 @@
             CI jobs cannot publish until the server checks the audience of their tokens.
             {#if auth.can("settings.general")}
               Set the public address on
-              <a href={href("/settings/general")} class="text-link underline-offset-4 hover:underline">General</a>, or edit the token conditions and give the pipeline an audience.
+              <a href={href("/settings/domains")} class="text-link underline-offset-4 hover:underline">Domains</a>, or edit the token conditions and give the pipeline an audience.
             {:else}
               Ask an administrator to set the public address, or edit the token conditions and give the pipeline an audience.
             {/if}

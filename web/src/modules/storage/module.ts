@@ -7,7 +7,7 @@ export const storage: ModuleUI = {
   id: "storage",
   pages: [
     {
-      path: "/settings/storage", layout: "settings", access: "storage.manage", title: "Storage",
+      path: "/settings/storage", layout: "settings", access: { any: ["storage.manage", "settings.general"] }, title: "Storage",
       page: () => import("../../pages/server/Storage.svelte"),
       nav: { group: "server", label: "Storage", icon: HardDriveIcon, order: 30 },
     },

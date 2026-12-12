@@ -57,7 +57,9 @@
   // The groups of the Settings sidebar in their order, each permission at the place of its page.
   const areas: Area[] = (() => {
     const placed = defs.map((def, i) => {
-      const page = pages.find((p) => p.access === def.id && p.layout === "settings");
+      const page =
+        pages.find((p) => p.access === def.id && p.layout === "settings") ??
+        pages.find((p) => p.layout === "settings" && typeof p.access === "object" && !Array.isArray(p.access) && p.access.any[0] === def.id);
       const place = page ? navPlace(page.path) : null;
       return { def, i, place };
     });

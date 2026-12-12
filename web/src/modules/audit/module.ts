@@ -7,7 +7,7 @@ export const audit: ModuleUI = {
   id: "audit",
   pages: [
     {
-      path: "/settings/activity", layout: "settings", access: "activity.read", title: "Activity",
+      path: "/settings/activity", layout: "settings", access: { any: ["activity.read", "settings.general"] }, title: "Activity",
       page: () => import("../../pages/server/Activity.svelte"),
       nav: { group: "server", label: "Activity", icon: HistoryIcon, order: 70 },
     },

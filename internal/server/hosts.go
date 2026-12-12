@@ -34,38 +34,42 @@ type hostSet struct {
 
 // hosts is the host check in front of the route table (see ServeHTTP).
 type hosts struct {
-	set          *settings.Service
-	repos        *repos.Service
-	formats      *format.Registry
-	mux          *route.Mux
-	hostHandlers []module.HostHandler
-	view         *settings.View[*hostSet]
-	served       *settings.View[map[string]string]             // repo_domains without the hosts of the server (domains)
-	extra        *settings.View[map[string]module.HostHandler] // module HostHandler domains without own and repo_domains
-	next         http.Handler
+	set     *settings.Service
+	repos   *repos.Service
+	formats *format.Registry
+	mux     *route.Mux
+	specs   []module.HostSpec
+	view    *settings.View[*hostSet]
+	served  *settings.View[map[string]string] // repo_domains without the hosts of the server (domains)
+	aliases *settings.View[map[string]bool]   // alias_domains without own and repo_domains
+	next    http.Handler
 }
 
 // domains returns the repo domains of s that the host check serves: repo_domains without the
 // lines whose domain is a host of the server itself (module.Kernel.RepoDomains).
 func (h *hosts) domains(s *settings.Snapshot) map[string]string { return h.served.Get(s) }
 
-// conflict reports why host cannot be claimed by a module HostHandler in settings s (own host or
-// repo_domains), or "" when free (module.Kernel.HostConflict).
-func (h *hosts) conflict(s *settings.Snapshot, host string) string {
-	if h.view.Get(s).own[host] {
-		return host + " is an address of this server itself"
+// serviceHosts returns the active module service hosts of s, in registration order, for the
+// Domains overview (module.Kernel.ServiceHosts).
+func (h *hosts) serviceHosts(s *settings.Snapshot) []module.ServiceHost {
+	out := make([]module.ServiceHost, 0, len(h.specs))
+	seen := map[string]bool{}
+	for _, sp := range h.specs {
+		host := strings.ToLower(strings.TrimSpace(sp.Host(s)))
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		out = append(out, module.ServiceHost{Host: host, Label: sp.Label, Detail: sp.Detail, Page: sp.Page})
 	}
-	if repo, ok := settings.DomainsOf(s)[host]; ok {
-		return fmt.Sprintf("%s is already a repository domain for %s", host, repo)
-	}
-	return ""
+	return out
 }
 
 // newHosts returns the host check without its route table: domains answers before the modules'
 // Init, which reads it (the edge module at startup); attach gives it the route table.
 func newHosts(set *settings.Service, rs *repos.Service, formats *format.Registry,
-	extra []func(*settings.Snapshot) string, paths []string, handlers []module.HostHandler) *hosts {
-	h := &hosts{set: set, repos: rs, formats: formats, hostHandlers: handlers}
+	specs []module.HostSpec, paths []string) *hosts {
+	h := &hosts{set: set, repos: rs, formats: formats, specs: specs}
 	h.view = settings.NewView(func(s *settings.Snapshot) *hostSet {
 		hs := &hostSet{own: map[string]bool{}, paths: paths}
 		base := settings.BaseURL.Get(s)
@@ -74,8 +78,8 @@ func newHosts(set *settings.Service, rs *repos.Service, formats *format.Registry
 		} else if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
 			hs.own[strings.ToLower(u.Hostname())] = true
 		}
-		for _, fn := range extra {
-			if host := fn(s); host != "" {
+		for _, sp := range specs {
+			if host := strings.ToLower(strings.TrimSpace(sp.Host(s))); host != "" {
 				hs.own[host] = true
 			}
 		}
@@ -94,18 +98,13 @@ func newHosts(set *settings.Service, rs *repos.Service, formats *format.Registry
 		}
 		return out
 	})
-	h.extra = settings.NewView(func(s *settings.Snapshot) map[string]module.HostHandler {
+	h.aliases = settings.NewView(func(s *settings.Snapshot) map[string]bool {
 		own := h.view.Get(s).own
 		repoDomains := settings.DomainsOf(s)
-		out := map[string]module.HostHandler{}
-		for _, hh := range h.hostHandlers {
-			for _, host := range hh.Domains(s) {
-				if host == "" || own[host] || repoDomains[host] != "" {
-					continue
-				}
-				if _, exists := out[host]; !exists {
-					out[host] = hh
-				}
+		out := map[string]bool{}
+		for host := range settings.AliasesOf(s) {
+			if !own[host] && repoDomains[host] == "" {
+				out[host] = true
 			}
 		}
 		return out
@@ -132,22 +131,23 @@ func (h *hosts) shadowed(s *settings.Snapshot) []string {
 	return out
 }
 
-// warnShadowed logs, at warn level, each line of repo_domains in s that the host check skips, and
-// each module HostHandler domain shadowed by an own host or repo_domains. It runs at startup and
-// after every settings change, so once per snapshot. A save of the settings refuses such a line,
-// so it comes from an env override or from a later change of another host.
+// warnShadowed logs, at warn level, each line of repo_domains or alias_domains in s that the host
+// check skips because it collides with an own host or repo_domains. It runs at startup and after
+// every settings change, so once per snapshot. A save of the settings refuses such a line, so it
+// comes from an env override or from a later change of another host.
 func (h *hosts) warnShadowed(log *slog.Logger, s *settings.Snapshot) {
 	for _, line := range h.shadowed(s) {
 		log.Warn("repo_domains: this domain is a host of the server itself, which answers it as itself; take the line out", "line", line)
 	}
 	own := h.view.Get(s).own
 	repoDomains := settings.DomainsOf(s)
-	for _, hh := range h.hostHandlers {
-		for _, host := range hh.Domains(s) {
-			if own[host] || repoDomains[host] != "" {
-				log.Warn("module host domain is shadowed by the server or repo_domains; take it out", "module", hh.Module, "host", host)
-			}
+	for _, host := range settings.AliasDomains.Get(s) {
+		if own[host] || repoDomains[host] != "" {
+			log.Warn("alias_domains: this domain is shadowed by the server or repo_domains; take it out", "host", host)
 		}
+	}
+	if len(settings.AliasDomains.Get(s)) > 0 && settings.BaseURL.Get(s) == "" {
+		log.Warn("alias_domains: base_url is not set, so redirect domains have nowhere to redirect")
 	}
 }
 
@@ -166,9 +166,10 @@ func hostOf(h string) string {
 //
 //  1. a repo domain (repo_domains) that is no host of the server itself: the request reads the
 //     domain's repo (domain);
-//  2. the base URL host, a host of a module (the Docker upload host), a loopback name, or
-//     GET/HEAD /healthz: served;
-//  3. an active module HostHandler domain (e.g. Nexus redirect domains): served by the module;
+//  2. the base URL host, a host of a module (the Docker upload host, IP probe hosts), a loopback
+//     name, or GET/HEAD /healthz: served;
+//  3. an alias domain (alias_domains) when base_url is set: 308 Permanent Redirect to base_url
+//     preserving path and query for GET/HEAD, 405 for other methods;
 //  4. base_url is empty: every host is served (setup and the first sign-in need it);
 //  5. any other: 421 Misdirected Request.
 //
@@ -187,8 +188,9 @@ func (h *hosts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.next.ServeHTTP(w, r)
 		return
 	}
-	if hh, ok := h.extra.Get(snap)[host]; ok {
-		if hh.Serve(w, r, h.next) {
+	if h.aliases.Get(snap)[host] {
+		if base := settings.BaseURL.Get(snap); base != "" {
+			h.redirectAlias(w, r, base)
 			return
 		}
 	}
@@ -200,6 +202,20 @@ func (h *hosts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusMisdirectedRequest)
 	io.WriteString(w, "This server does not answer for this host.\n")
+}
+
+// redirectAlias permanently redirects GET and HEAD requests on an alias domain to the canonical
+// base_url, keeping path and query string intact. Non-read methods answer 405 so clients never
+// stream uploads through a cross-host redirect.
+func (h *hosts) redirectAlias(w http.ResponseWriter, r *http.Request, base string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		httpx.Error(w, r, http.StatusMethodNotAllowed, "this domain redirects to "+base+"; publish at "+base)
+		return
+	}
+	target := base + r.URL.RequestURI()
+	w.Header().Set("Location", target)
+	w.WriteHeader(http.StatusPermanentRedirect)
 }
 
 // domain serves a request to the repo domain of repo name. It only reads: another method is 405.
@@ -306,29 +322,39 @@ func (w *domainWriter) Flush() { w.fix(); http.NewResponseController(w.ResponseW
 
 func (w *domainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// checkDomains is the check of a change of the general settings (settings.Service.AddCheck): a
-// repo domain is no host the server answers for itself, and each domain that the change adds or
-// points elsewhere names a repo (or a redirect of one) of a format whose read routes start with
-// /<format>/{repo}/.
+// checkDomains is the check of a change of the domains settings (settings.Service.AddCheck):
+// neither repo_domains nor alias_domains may collide with a server own host or with each other;
+// alias_domains requires base_url to be set; and each repo domain that the change adds or points
+// elsewhere names a repo (or a redirect of one) of a repo-rooted format.
 func (h *hosts) checkDomains(d *settings.Draft) {
 	prev := map[string]string{}
 	if d.Prev != nil {
 		prev = settings.DomainsOf(d.Prev)
 	}
 	next := settings.DomainsOf(d.Next)
+	aliases := settings.AliasesOf(d.Next)
 	own := h.view.Get(d.Next).own
-	claimed := map[string]string{}
-	for _, hh := range h.hostHandlers {
-		for _, host := range hh.Domains(d.Next) {
-			if host != "" {
-				claimed[host] = hh.Module
-			}
+
+	// Check alias_domains first: needs base_url and no collision with own hosts or repo_domains.
+	var aliasMsgs []string
+	if len(aliases) > 0 && settings.BaseURL.Get(d.Next) == "" {
+		aliasMsgs = append(aliasMsgs, "set the public base URL before adding redirect domains")
+	}
+	for _, host := range settings.AliasDomains.Get(d.Next) {
+		if own[host] {
+			aliasMsgs = append(aliasMsgs, host+" is an address of this server itself")
+		} else if repo, ok := next[host]; ok {
+			aliasMsgs = append(aliasMsgs, fmt.Sprintf("%s is already a repository domain for %s", host, repo))
 		}
 	}
+	if len(aliasMsgs) > 0 {
+		d.Fail(settings.AliasDomains.Name(), strings.Join(aliasMsgs, "; "))
+	}
+
 	// The repos of the domains that the change adds or points elsewhere, in one lookup.
 	var names []string
 	for host, name := range next {
-		if !own[host] && claimed[host] == "" && prev[host] != name {
+		if !own[host] && !aliases[host] && prev[host] != name {
 			names = append(names, name)
 		}
 	}
@@ -340,8 +366,8 @@ func (h *hosts) checkDomains(d *settings.Draft) {
 			msgs = append(msgs, host+" is an address of this server itself")
 			continue
 		}
-		if mod := claimed[host]; mod != "" {
-			msgs = append(msgs, fmt.Sprintf("%s is already used by %s", host, mod))
+		if aliases[host] {
+			msgs = append(msgs, host+" is already a redirect domain")
 			continue
 		}
 		if prev[host] == name {
