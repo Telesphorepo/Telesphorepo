@@ -157,4 +157,5 @@ as at 1M), and every change keeps it.
 - **CLI commands lead with the human invocation**: positional args for the obvious thing, prompts
   for secrets, flags only for optional knobs, an example-led `--help`.
 - **Keep dependencies few**: stdlib first; explain any new module.
+- **Updating dependencies** covers `go.mod` (keep `modernc.org/libc` at the exact version `modernc.org/sqlite` requires), `web/package.json`, `edge/package.json`, `Dockerfile` (keep the Alpine base aligned with `oven/bun`), `.node-version`, and `.github/workflows/*.yml`.
 - Add a `changes.toml` entry when a change breaks an older CLI or server (SPEC.md, **Change log**).
