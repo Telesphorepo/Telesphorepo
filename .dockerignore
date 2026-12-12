@@ -13,7 +13,7 @@ web/node_modules
 web/dist
 edge/node_modules
 edge/dist
-edge/.wrangler
+edge/.cloudflare
 internal/clidist/dist/*
 !internal/clidist/dist/.keep
 internal/edgedist/dist/*

@@ -197,10 +197,10 @@ func containsHint(rs []regionState, h string) bool {
 	return false
 }
 
-// wranglerConfig answers the wrangler.jsonc of the Worker for the current settings, for a
+// workerConfig answers the cloudflare.config.ts of the Worker for the current settings, for a
 // checkout of edge/; 409 edge-not-configured when they cannot run edge delivery.
-func (m *mod) wranglerConfig(w http.ResponseWriter, r *http.Request, c *route.Call) {
-	body, err := m.wrangler(m.h.Settings.Current(), false)
+func (m *mod) workerConfig(w http.ResponseWriter, r *http.Request, c *route.Call) {
+	body, err := m.cloudflareConfig(m.h.Settings.Current(), false)
 	if err != nil {
 		ProblemNotConfigured.Write(w, r, err.Error())
 		return
@@ -211,11 +211,11 @@ func (m *mod) wranglerConfig(w http.ResponseWriter, r *http.Request, c *route.Ca
 	w.Write(body)
 }
 
-// workerZip answers the edge Worker folder of the server's build as a zip, with the wrangler.jsonc
-// of the current settings in it; 409 edge-not-configured when they cannot run edge delivery, 404
-// no-edge-worker when the build holds no Worker of the server's version.
+// workerZip answers the edge Worker folder of the server's build as a zip, with the
+// cloudflare.config.ts of the current settings in it; 409 edge-not-configured when they cannot
+// run edge delivery, 404 no-edge-worker when the build holds no Worker of the server's version.
 func (m *mod) workerZip(w http.ResponseWriter, r *http.Request, c *route.Call) {
-	cfg, err := m.wrangler(m.h.Settings.Current(), true)
+	cfg, err := m.cloudflareConfig(m.h.Settings.Current(), true)
 	if err != nil {
 		ProblemNotConfigured.Write(w, r, err.Error())
 		return
@@ -238,7 +238,7 @@ func (m *mod) workerZip(w http.ResponseWriter, r *http.Request, c *route.Call) {
 			return
 		}
 	}
-	fw, err := zw.CreateHeader(&zip.FileHeader{Name: edgedist.Dir + "wrangler.jsonc", Method: zip.Deflate, Modified: time.Now()})
+	fw, err := zw.CreateHeader(&zip.FileHeader{Name: edgedist.Dir + "cloudflare.config.ts", Method: zip.Deflate, Modified: time.Now()})
 	if err == nil {
 		_, err = fw.Write(cfg)
 	}

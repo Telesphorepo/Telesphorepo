@@ -4,7 +4,7 @@
   control: From this server, with a Cloudflare API token (Deploy now, POST /api/edge/deploy; the
   last deploy shows with its failed step, Cloudflare's error and what it changed; and on its own
   while "Deploy on its own" is on), or From a computer: the download of the Worker folder (with the
-  generated wrangler.jsonc in it) and the commands to run there; the wrangler.jsonc for a checkout
+  generated cloudflare.config.ts in it) and the commands to run there; the cloudflare.config.ts for a checkout
   of the repository behind a disclosure. Under From this server, Token shows the server's last check
   of the token: each permission of the deploy and of the pointer cache present, missing, or not
   provable, and the read permission that a full check needs when the token lacks it.
@@ -92,7 +92,7 @@
 
   const status = new Resource(() => api.edge.status());
   const settings = new Resource(() => api.settings.get());
-  const wrangler = new Resource(() => api.edge.wranglerConfig());
+  const workerConfig = new Resource(() => api.edge.workerConfig());
 
   const group = $derived(settings.data?.groups.find((g) => g.id === "edge"));
   const setting = (key: string): Setting | undefined => group?.settings.find((s) => s.key === key);
@@ -214,7 +214,7 @@
     }
     if ("edge.regions" in patch || "edge.home_hint" in patch) provisionNeeded = true;
     toast.success("Saved the edge delivery settings");
-    await Promise.all([settings.reload(), status.reload(), wrangler.reload()]);
+    await Promise.all([settings.reload(), status.reload(), workerConfig.reload()]);
     draft = new Draft(formOf());
   }
 
@@ -227,7 +227,7 @@
 
   const needsDeploy = $derived(provisionNeeded || status.data?.deploy_needed === true);
   const outdated = $derived(status.data?.worker_outdated ?? "");
-  // How the Worker is deployed: from this server with a token, or from a computer with wrangler.
+  // How the Worker is deployed: from this server with a token, or from a computer with cf.
   // Until the person picks, the page shows the way in use: a token set is the server; a Worker
   // that reports without one was deployed from a computer.
   type DeployWay = "server" | "computer";
@@ -237,7 +237,7 @@
   );
   const DEPLOY_WAYS = [
     { value: "server", label: "From this server", title: "With a Cloudflare API token" },
-    { value: "computer", label: "From a computer", title: "Download the Worker and deploy it with wrangler" },
+    { value: "computer", label: "From a computer", title: "Download the Worker and deploy it with cf" },
   ];
   // Edge delivery turns on only once a deployed Worker has reported its version; turning it off
   // always works.
@@ -825,22 +825,22 @@
         <span class="w-4 shrink-0 text-section text-muted-foreground tabular-nums">1</span>
         <div class="flex min-w-0 grow flex-col gap-2">
           <p class="text-label">Download the edge Worker</p>
-          {#if wrangler.error && !wrangler.data && wrangler.error === st?.check_unfit}
+          {#if workerConfig.error && !workerConfig.data && workerConfig.error === st?.check_unfit}
             <!-- The reason shows under Status. -->
             <div>
               <Button variant="outline" size="sm" disabled><DownloadIcon aria-hidden="true" />Download the edge Worker</Button>
             </div>
-          {:else if wrangler.error && !wrangler.data}
-            <ErrorState error={wrangler.error} title="The Worker configuration did not load" onRetry={wrangler.reload} inline />
+          {:else if workerConfig.error && !workerConfig.data}
+            <ErrorState error={workerConfig.error} title="The Worker configuration did not load" onRetry={workerConfig.reload} inline />
           {:else if st?.worker_missing}
             <p class="text-meta text-muted-foreground">{st.worker_missing}</p>
-          {:else if wrangler.data}
+          {:else if workerConfig.data}
             <div>
               <Button variant="outline" size="sm" href={api.edge.workerURL} download>
                 <DownloadIcon aria-hidden="true" />Download the edge Worker
               </Button>
             </div>
-            <p class="text-meta text-muted-foreground">A zip of the Worker of this server version, with the wrangler.jsonc of these settings.</p>
+            <p class="text-meta text-muted-foreground">A zip of the Worker of this server version, with the cloudflare.config.ts of these settings.</p>
           {:else}
             <Loading inline />
           {/if}
@@ -855,13 +855,13 @@
       <li class="flex gap-3">
         <span class="w-4 shrink-0 text-section text-muted-foreground tabular-nums">3</span>
         <div class="flex min-w-0 grow flex-col gap-2">
-          <CodeSnippet label="Install wrangler" value="bun install" />
+          <CodeSnippet label="Install dependencies (cf and Vite)" value="bun install" />
         </div>
       </li>
       <li class="flex gap-3">
         <span class="w-4 shrink-0 text-section text-muted-foreground tabular-nums">4</span>
         <div class="flex min-w-0 grow flex-col gap-2">
-          <CodeSnippet label="Sign in to Cloudflare" value="bunx wrangler login" />
+          <CodeSnippet label="Sign in to Cloudflare" value="bunx cf auth login" />
         </div>
       </li>
       <li class="flex gap-3">
@@ -888,13 +888,13 @@
     <p class="text-meta text-muted-foreground">
       After a region change, download the Worker again and run provision and deploy. For each server release, download the Worker again and run deploy: the download holds the Worker of this server version.
     </p>
-    {#if wrangler.data}
+    {#if workerConfig.data}
       <LearnMore label="Deploy from a checkout of the repository">
         <div class="flex flex-col gap-4">
-          <p>Save this wrangler.jsonc in the edge folder of the checkout, then run the same commands there. Deploy bundles the Worker from its sources.</p>
-          <CodeBlock title="wrangler.jsonc" code={wrangler.data} />
+          <p>Save this cloudflare.config.ts in the edge folder of the checkout, then run the same commands there. Deploy bundles the Worker from its sources.</p>
+          <CodeBlock title="cloudflare.config.ts" code={workerConfig.data} />
           <div>
-            <Button variant="outline" size="sm" href={api.edge.wranglerURL} download="wrangler.jsonc">Download wrangler.jsonc</Button>
+            <Button variant="outline" size="sm" href={api.edge.workerConfigURL} download="cloudflare.config.ts">Download cloudflare.config.ts</Button>
           </div>
         </div>
       </LearnMore>

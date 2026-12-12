@@ -11,7 +11,14 @@ declare const Bun: {
   argv: string[];
   spawnSync(
     cmd: string[],
-    options?: { stdout?: "pipe" | "inherit"; stderr?: "pipe" | "inherit"; stdin?: "inherit" | "ignore"; cwd?: string },
+    options?: {
+      stdout?: "pipe" | "inherit";
+      stderr?: "pipe" | "inherit";
+      stdin?: "inherit" | "ignore";
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+    },
   ): BunSpawnResult;
   file(path: string): { text(): Promise<string>; exists(): Promise<boolean> };
+  pathToFileURL(path: string): URL;
 };

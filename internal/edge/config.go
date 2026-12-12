@@ -27,13 +27,9 @@ const gapEvery = 10 * time.Minute
 
 var gapCron = fmt.Sprintf("*/%d * * * *", int(gapEvery/time.Minute))
 
-// versionDefine is the global of the Worker that a build defines to the server version
-// (wrangler define): the build that the Worker reports.
-const versionDefine = "TELESPHOREPO_VERSION"
-
-// versionLiteral is the define value of version: a JavaScript string literal.
-func versionLiteral(version string) string {
-	b, _ := json.Marshal(version)
+// jsString encodes s as a double-quoted JavaScript/TypeScript string literal.
+func jsString(s string) string {
+	b, _ := json.Marshal(s)
 	return string(b)
 }
 
@@ -41,16 +37,16 @@ func versionLiteral(version string) string {
 // of its blobs/ sends there.
 func copyQueue(homeBucket string) string { return homeBucket + "-edge-copy" }
 
-// wrangler returns the wrangler.jsonc of the Worker for the settings of s: the routes (the base
-// URL host with the prefix of each format that the edge serves, the reserved path of the
-// check, and each repo domain whole), the bucket bindings (HOME and
-// R2_<HINT> of each chosen region), the copy queue (binding COPY), the cron of the gap check and
-// the var PREFIX (s3.prefix). With bundled it is the config of the Worker folder of the download:
-// "main" is the bundle dist/index.js with "no_bundle", which the build defined to the server
-// version. Without, it is the config of a checkout of edge/: "main" is src/index.ts and the
-// define of TELESPHOREPO_VERSION to the server version goes into the bundle that deploy builds.
-// It fails when s cannot run edge delivery.
-func (m *mod) wrangler(s *settings.Snapshot, bundled bool) ([]byte, error) {
+// cloudflareConfig returns the cloudflare.config.ts of the Worker for the settings of s: the fetch
+// route triggers (the base URL host with the prefix of each format that the edge serves, the
+// reserved path of the check, and each repo domain whole), the bucket bindings (HOME and R2_<HINT>
+// of each chosen region), the copy queue (binding COPY and its consumer trigger), the cron of the
+// gap check, and the text binding PREFIX (s3.prefix). With bundled it is the config of the Worker
+// folder of the download: entrypoint is "./dist/index.js", whose build already defined
+// TELESPHOREPO_VERSION to the server version. Without, it is the config of a checkout of edge/:
+// entrypoint is "./src/index.ts" and `export const telesphorepoVersion` tells vite.config.ts the
+// server version to bake into the bundle. It fails when s cannot run edge delivery.
+func (m *mod) cloudflareConfig(s *settings.Snapshot, bundled bool) ([]byte, error) {
 	if storage.Backend.Get(s) != "s3" {
 		return nil, errors.New("edge delivery needs storage s3 (Cloudflare R2)")
 	}
@@ -62,57 +58,11 @@ func (m *mod) wrangler(s *settings.Snapshot, bundled bool) ([]byte, error) {
 		return nil, errors.New("choose the location of the home bucket (edge.home_hint) first")
 	}
 	home := storage.S3Bucket.Get(s)
-	type r2 struct {
-		Binding    string `json:"binding"`
-		BucketName string `json:"bucket_name"`
-	}
-	type producer struct {
-		Binding string `json:"binding"`
-		Queue   string `json:"queue"`
-	}
-	type consumer struct {
-		Queue           string `json:"queue"`
-		MaxBatchSize    int    `json:"max_batch_size"`
-		MaxRetries      int    `json:"max_retries"`
-		MaxBatchTimeout int    `json:"max_batch_timeout"`
-	}
 	routes, domains := m.routePatterns(s, host)
-	buckets := []r2{{Binding: "HOME", BucketName: home}}
-	for _, rc := range regionsOf(s) {
-		buckets = append(buckets, r2{Binding: binding(rc.Hint), BucketName: rc.Bucket})
-	}
-	cfg := map[string]any{
-		"$schema":            "node_modules/wrangler/config-schema.json",
-		"name":               workerName,
-		"main":               "src/index.ts",
-		"compatibility_date": compatibilityDate,
-		"workers_dev":        false,
-		"routes":             routes,
-		"r2_buckets":         buckets,
-		"queues": map[string]any{
-			"producers": []producer{{Binding: copyQueueBinding, Queue: copyQueue(home)}},
-			"consumers": []consumer{{Queue: copyQueue(home), MaxBatchSize: 100, MaxRetries: 10, MaxBatchTimeout: 5}},
-		},
-		"triggers":      map[string]any{"crons": []string{gapCron}},
-		"vars":          map[string]string{"PREFIX": storage.S3Prefix.Get(s)},
-		"observability": observability,
-	}
-	if bundled {
-		cfg["main"] = "dist/index.js"
-		cfg["no_bundle"] = true
-	} else {
-		// The Worker's VERSION: the build that it reports.
-		cfg["define"] = map[string]string{versionDefine: versionLiteral(m.h.Version)}
-	}
-	var body bytes.Buffer
-	enc := json.NewEncoder(&body)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(cfg); err != nil {
-		return nil, err
-	}
+	queue := copyQueue(home)
+
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "// wrangler.jsonc of the Telesphorepo edge Worker, made by the server %s for %s.\n", m.h.Version, host)
+	fmt.Fprintf(&out, "// cloudflare.config.ts of the Telesphorepo edge Worker, made by the server %s for %s.\n", m.h.Version, host)
 	if bundled {
 		out.WriteString("// It belongs to the Worker of this download, which holds the Worker of the same server version.\n")
 		out.WriteString("// In this folder, run:\n")
@@ -120,7 +70,7 @@ func (m *mod) wrangler(s *settings.Snapshot, bundled bool) ([]byte, error) {
 		out.WriteString("// Save it in the edge folder of a checkout of the repository, then run there:\n")
 	}
 	out.WriteString("//   bun install\n")
-	out.WriteString("//   bunx wrangler login\n")
+	out.WriteString("//   bunx cf auth login\n")
 	out.WriteString("//   bun run provision\n")
 	out.WriteString("//   bun run deploy\n")
 	out.WriteString("// In CI, set CLOUDFLARE_API_TOKEN (Workers Admin, Workers R2 Storage Edit, Queues Edit, and\n")
@@ -135,7 +85,41 @@ func (m *mod) wrangler(s *settings.Snapshot, bundled bool) ([]byte, error) {
 		out.WriteString("// A route must be on a zone of the Cloudflare account of the Worker: a repository domain whose\n")
 		out.WriteString("// zone is in another account gets no edge. Take its route out here, and the server serves it.\n")
 	}
-	out.Write(body.Bytes())
+	out.WriteString("\nimport { bindings, defineConfig, triggers } from \"cf/config\";\n")
+	if !bundled {
+		fmt.Fprintf(&out, "\nexport const telesphorepoVersion = %s;\n", jsString(m.h.Version))
+	}
+	entrypoint := "./src/index.ts"
+	if bundled {
+		entrypoint = "./dist/index.js"
+	}
+	out.WriteString("\nexport default defineConfig({\n")
+	out.WriteString("  worker: {\n")
+	fmt.Fprintf(&out, "    name: %s,\n", jsString(workerName))
+	fmt.Fprintf(&out, "    entrypoint: %s,\n", jsString(entrypoint))
+	fmt.Fprintf(&out, "    compatibilityDate: %s,\n", jsString(compatibilityDate))
+	out.WriteString("    workersDev: false,\n")
+	out.WriteString("    triggers: [\n")
+	for _, r := range routes {
+		fmt.Fprintf(&out, "      triggers.fetch({ pattern: %s }),\n", jsString(r))
+	}
+	fmt.Fprintf(&out, "      triggers.queue({ name: %s, maxBatchSize: 100, maxRetries: 10, maxBatchTimeout: 5 }),\n", jsString(queue))
+	fmt.Fprintf(&out, "      triggers.scheduled({ schedule: %s }),\n", jsString(gapCron))
+	out.WriteString("    ],\n")
+	out.WriteString("    env: {\n")
+	fmt.Fprintf(&out, "      HOME: bindings.r2({ name: %s }),\n", jsString(home))
+	for _, rc := range regionsOf(s) {
+		fmt.Fprintf(&out, "      %s: bindings.r2({ name: %s }),\n", binding(rc.Hint), jsString(rc.Bucket))
+	}
+	fmt.Fprintf(&out, "      %s: bindings.queue({ name: %s }),\n", copyQueueBinding, jsString(queue))
+	fmt.Fprintf(&out, "      PREFIX: bindings.text(%s),\n", jsString(storage.S3Prefix.Get(s)))
+	out.WriteString("    },\n")
+	out.WriteString("    observability: {\n")
+	out.WriteString("      enabled: true,\n")
+	out.WriteString("      logs: { enabled: true, invocationLogs: false },\n")
+	out.WriteString("    },\n")
+	out.WriteString("  },\n")
+	out.WriteString("});\n")
 	return out.Bytes(), nil
 }
 

@@ -11,15 +11,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
 // TestEdgeWorkerDownload downloads the edge Worker folder (GET /api/edge/worker.zip) of a server
-// on S3 with a home region and one region: the zip holds the bundle, package.json, the provision
-// script and the server's wrangler.jsonc for the bundle, with the routes (a repo domain whole)
-// and buckets of the settings. No Cloudflare account is needed.
+// on S3 with a home region and one region: the zip holds the bundle, vite.config.ts, package.json,
+// the provision script and the server's cloudflare.config.ts for the bundle, with the routes (a
+// repo domain whole) and buckets of the settings. No Cloudflare account is needed.
 func TestEdgeWorkerDownload(t *testing.T) {
 	t.Parallel()
 	tg := StartSeaweedFS(t)
@@ -68,13 +69,13 @@ func TestEdgeWorkerDownload(t *testing.T) {
 		}
 		files[f.Name] = b
 	}
-	for _, name := range []string{"dist/index.js", "package.json", "bun.lock", "README.md", "scripts/provision.ts", "wrangler.jsonc"} {
+	for _, name := range []string{"dist/index.js", "package.json", "bun.lock", "README.md", "vite.config.ts", "scripts/provision.ts", "cloudflare.config.ts"} {
 		if len(files["telesphorepo-edge/"+name]) == 0 {
 			t.Errorf("the zip has no telesphorepo-edge/%s; it has %v", name, zipNames(files))
 		}
 	}
-	// The provision script and the README are the files of edge/ in this tree.
-	for _, name := range []string{"scripts/provision.ts", "README.md"} {
+	// The provision script, Vite config and README are the files of edge/ in this tree.
+	for _, name := range []string{"scripts/provision.ts", "vite.config.ts", "README.md"} {
 		want, err := os.ReadFile(filepath.Join(repoRoot(t), "edge", filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
@@ -94,27 +95,15 @@ func TestEdgeWorkerDownload(t *testing.T) {
 	if pkg.Scripts["provision"] == "" || pkg.Scripts["deploy"] == "" || pkg.Scripts["build"] != "" {
 		t.Errorf("package.json scripts = %v, want provision and deploy without build", pkg.Scripts)
 	}
-	if v := pkg.DevDependencies["wrangler"]; v == "" || strings.ContainsAny(v, "^~*") {
-		t.Errorf("package.json wrangler = %q, want an exact version", v)
+	for _, dep := range []string{"cf", "@cloudflare/vite-plugin", "vite"} {
+		if v := pkg.DevDependencies[dep]; v == "" || strings.ContainsAny(v, "^~*") {
+			t.Errorf("package.json %s = %q, want an exact version", dep, v)
+		}
 	}
 
-	type config struct {
-		Main      string   `json:"main"`
-		NoBundle  bool     `json:"no_bundle"`
-		Routes    []string `json:"routes"`
-		Define    map[string]string
-		R2Buckets []struct {
-			Binding    string `json:"binding"`
-			BucketName string `json:"bucket_name"`
-		} `json:"r2_buckets"`
-	}
-	bundled := parseWrangler(t, files["telesphorepo-edge/wrangler.jsonc"])
-	var cfg config
-	if err := json.Unmarshal(bundled, &cfg); err != nil {
-		t.Fatalf("wrangler.jsonc of the zip: %v\n%s", err, bundled)
-	}
-	if cfg.Main != "dist/index.js" || !cfg.NoBundle || cfg.Define != nil {
-		t.Errorf("wrangler.jsonc main %q, no_bundle %v, define %v; want dist/index.js, true and no define", cfg.Main, cfg.NoBundle, cfg.Define)
+	cfg := parseCloudflareConfig(t, files["telesphorepo-edge/cloudflare.config.ts"])
+	if cfg.Entrypoint != "./dist/index.js" || cfg.Version != "" {
+		t.Errorf("cloudflare.config.ts entrypoint %q, version %q; want ./dist/index.js and no version export", cfg.Entrypoint, cfg.Version)
 	}
 	base, err := url.Parse(s.InternalURL)
 	if err != nil {
@@ -126,42 +115,63 @@ func TestEdgeWorkerDownload(t *testing.T) {
 	if !slices.Contains(cfg.Routes, domain+"/*") {
 		t.Errorf("routes = %v, want the whole repo domain %s", cfg.Routes, domain)
 	}
-	buckets := map[string]string{}
-	for _, b := range cfg.R2Buckets {
-		buckets[b.Binding] = b.BucketName
-	}
-	if buckets["HOME"] != tg.Bucket || buckets["R2_ENAM"] != region {
-		t.Errorf("r2_buckets = %v, want HOME %s and R2_ENAM %s", buckets, tg.Bucket, region)
+	if cfg.R2Buckets["HOME"] != tg.Bucket || cfg.R2Buckets["R2_ENAM"] != region {
+		t.Errorf("r2_buckets = %v, want HOME %s and R2_ENAM %s", cfg.R2Buckets, tg.Bucket, region)
 	}
 
-	// The wrangler.jsonc of a checkout has the same routes, with the sources and the define.
-	resp, body = s.Do(t, s.NewRequest(t, http.MethodGet, "/api/edge/wrangler.jsonc", nil), s.Admin())
+	// The cloudflare.config.ts of a checkout has the same routes, with the sources and version export.
+	resp, body = s.Do(t, s.NewRequest(t, http.MethodGet, "/api/edge/cloudflare.config.ts", nil), s.Admin())
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/edge/wrangler.jsonc = %d: %s", resp.StatusCode, body)
+		t.Fatalf("GET /api/edge/cloudflare.config.ts = %d: %s", resp.StatusCode, body)
 	}
-	var checkout config
-	if err := json.Unmarshal(parseWrangler(t, body), &checkout); err != nil {
-		t.Fatalf("wrangler.jsonc: %v", err)
-	}
-	if checkout.Main != "src/index.ts" || checkout.NoBundle || checkout.Define["TELESPHOREPO_VERSION"] != `"`+st.ServerVersion+`"` {
-		t.Errorf("checkout wrangler.jsonc main %q, no_bundle %v, define %v", checkout.Main, checkout.NoBundle, checkout.Define)
+	checkout := parseCloudflareConfig(t, body)
+	if checkout.Entrypoint != "./src/index.ts" || checkout.Version != st.ServerVersion {
+		t.Errorf("checkout cloudflare.config.ts entrypoint %q, version %q; want ./src/index.ts and %q", checkout.Entrypoint, checkout.Version, st.ServerVersion)
 	}
 	if !slices.Equal(checkout.Routes, cfg.Routes) {
 		t.Errorf("checkout routes %v, zip routes %v", checkout.Routes, cfg.Routes)
 	}
 }
 
-// parseWrangler returns the JSON of a wrangler.jsonc that the server writes: the comment lines at
-// its top, then the JSON.
-func parseWrangler(t *testing.T, b []byte) []byte {
+type cfConfig struct {
+	Entrypoint string
+	Version    string
+	Routes     []string
+	R2Buckets  map[string]string
+}
+
+var (
+	reCFEntrypoint = regexp.MustCompile(`entrypoint:\s*("(?:[^"\\]|\\.)*")`)
+	reCFVersion    = regexp.MustCompile(`export const telesphorepoVersion = ("(?:[^"\\]|\\.)*");`)
+	reCFRoute      = regexp.MustCompile(`triggers\.fetch\(\{\s*pattern:\s*("(?:[^"\\]|\\.)*")\s*\}\)`)
+	reCFR2         = regexp.MustCompile(`(\w+):\s*bindings\.r2\(\{\s*name:\s*("(?:[^"\\]|\\.)*")\s*\}\)`)
+)
+
+// parseCloudflareConfig extracts the entrypoint, optional telesphorepoVersion export, fetch routes,
+// and R2 bindings from a cloudflare.config.ts that the server writes.
+func parseCloudflareConfig(t *testing.T, b []byte) cfConfig {
 	t.Helper()
-	var lines []string
-	for _, l := range strings.Split(string(b), "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(l), "//") {
-			lines = append(lines, l)
+	unquote := func(raw []byte) string {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			t.Fatalf("cloudflare.config.ts string %s: %v", raw, err)
 		}
+		return s
 	}
-	return []byte(strings.Join(lines, "\n"))
+	cfg := cfConfig{R2Buckets: map[string]string{}}
+	if m := reCFEntrypoint.FindSubmatch(b); m != nil {
+		cfg.Entrypoint = unquote(m[1])
+	}
+	if m := reCFVersion.FindSubmatch(b); m != nil {
+		cfg.Version = unquote(m[1])
+	}
+	for _, m := range reCFRoute.FindAllSubmatch(b, -1) {
+		cfg.Routes = append(cfg.Routes, unquote(m[1]))
+	}
+	for _, m := range reCFR2.FindAllSubmatch(b, -1) {
+		cfg.R2Buckets[string(m[1])] = unquote(m[2])
+	}
+	return cfg
 }
 
 func zipNames(m map[string][]byte) []string {

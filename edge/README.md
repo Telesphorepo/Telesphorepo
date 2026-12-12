@@ -8,11 +8,11 @@ You need:
 
 - a Telesphorepo server with `storage = s3` on Cloudflare R2 and a base URL without a path,
 - the base URL host on a Cloudflare zone of the account of the R2 buckets, not behind Cloudflare
-  Access, and each repository domain (Settings › General) on a zone of that account too: a route
+  Access, and each repository domain (Settings › Domains) on a zone of that account too: a route
   must be on a zone of the Worker's account, so take the route of a domain elsewhere out of the
-  `wrangler.jsonc`, and the server serves that domain itself,
+  `cloudflare.config.ts`, and the server serves that domain itself,
 - for a deploy from the server, a Cloudflare API token; for a deploy from your computer, [bun](https://bun.sh),
-  Node 22 or newer and a Cloudflare login with access to Workers, R2 and Queues of the account of
+  Node 22.18 or newer and a Cloudflare login with access to Workers, R2 and Queues of the account of
   the R2 buckets.
 
 ## Deploy from the server
@@ -62,12 +62,12 @@ then longer, up to an hour.
 1. In the web UI, open **Settings > Edge delivery**. Choose the home region and the regions to
    serve from, and save.
 2. In the Deploy section, download the edge Worker. The zip holds the Worker of your server's
-   version, built and ready (`dist/index.js`), with the `wrangler.jsonc` of your settings.
+   version, built and ready (`dist/index.js`), with the `cloudflare.config.ts` of your settings.
 3. Unpack it, and in the `telesphorepo-edge` folder run:
 
    ```sh
-   bun install            # wrangler, at the version the Worker is built with
-   bunx wrangler login    # once: sign in to Cloudflare in the browser
+   bun install              # cf and the Vite plugin, at the version the Worker is built with
+   bunx cf auth login       # once: sign in to Cloudflare in the browser
    bun run provision
    bun run deploy
    ```
@@ -82,7 +82,7 @@ deploy). In CI, set `CLOUDFLARE_API_TOKEN` in place of the login, a token with t
 Then turn edge delivery on in the web UI. The switch turns on once the Worker has reported its
 version: the Edge delivery page checks the Worker every 30 seconds until then, and you can select
 **Check now** to check at once. The check reaches the Worker through Cloudflare at
-`/.well-known/telesphorepo-edge/check` on your host, a route of the `wrangler.jsonc`. When it says
+`/.well-known/telesphorepo-edge/check` on your host, a route of the `cloudflare.config.ts`. When it says
 that the request reached the server, the Worker is not deployed on that host or route: deploy it
 again. Regions fill while edge delivery is on: the server writes their pointers, and the Worker
 copies their files at each gap check (every 10 minutes, or Check now).
@@ -109,16 +109,16 @@ again first.
 ### From a checkout of the repository
 
 Open **Deploy from a checkout of the repository** in the Deploy section, save its
-`wrangler.jsonc` in this folder, and run the same four commands here. That `wrangler.jsonc`
-points at `src/index.ts`, and deploy bundles the Worker of your server's version from it. Check
-out the commit of your server's version first.
+`cloudflare.config.ts` in this folder, and run the same four commands here. That
+`cloudflare.config.ts` points at `src/index.ts`, and deploy bundles the Worker of your server's
+version from it. Check out the commit of your server's version first.
 
 ## Develop
 
 ```sh
 bun install
 bunx tsc --noEmit    # type check
-bun run build        # bundle into dist/ (wrangler deploy --dry-run)
+bun run build        # bundle into dist/ (vite build)
 ```
 
 `go tool task build` bundles the Worker into the server (`internal/edgedist`), which hands out the

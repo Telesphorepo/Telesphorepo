@@ -450,7 +450,7 @@ func parallel[T any](n int, items []T, fn func(T) error) error {
 // routes are the API of the Edge delivery page.
 func (m *mod) routes(r *route.Router) {
 	r.Handle("GET /api/edge/status", route.UIPerm(PermManage), m.status)
-	r.Handle("GET /api/edge/wrangler.jsonc", route.UIPerm(PermManage), m.wranglerConfig)
+	r.Handle("GET /api/edge/cloudflare.config.ts", route.UIPerm(PermManage), m.workerConfig)
 	r.Handle("GET /api/edge/worker.zip", route.UIPerm(PermManage), m.workerZip)
 	r.Handle("POST /api/edge/check", route.UIPerm(PermManage), m.check)
 	r.Handle("POST /api/edge/deploy", route.UIPerm(PermManage), m.deployNow)

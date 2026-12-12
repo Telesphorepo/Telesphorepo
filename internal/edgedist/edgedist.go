@@ -16,7 +16,7 @@ import (
 var dist embed.FS
 
 const (
-	// ZipFile is the zip of the Worker folder, without wrangler.jsonc: the server adds its own.
+	// ZipFile is the zip of the Worker folder, without cloudflare.config.ts: the server adds its own.
 	ZipFile = "telesphorepo-edge.zip"
 	// VersionFile holds the version that the Worker was bundled with.
 	VersionFile = "VERSION"

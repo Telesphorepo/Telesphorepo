@@ -1735,7 +1735,7 @@ from the current mode, so an `enabled: true` never lands after the off switch.
 
 **The check of the Worker** (`POST /api/edge/check`, **Check now**). The server writes `check.json`
 with the SHA-256 of a fresh nonce and sends `GET <base URL>/.well-known/telesphorepo-edge/check?n=<nonce>`
-through Cloudflare. That reserved path has a Worker route in every `wrangler.jsonc` the server
+through Cloudflare. That reserved path has a Worker route in every `cloudflare.config.ts` the server
 writes, and the Worker answers it first, on every host: for the right nonce before `exp` it deletes
 `check.json` (one use), runs its gap check and answers 200; otherwise 403; both with
 `Telesphorepo-Edge-Check: worker`, its version and features. The server's own handler answers with
@@ -1839,16 +1839,16 @@ blob or deletes regional copies when home's is gone. A cron gap pass, when the s
 lists home and regional `blobs/` in key order and queues what differs. A pass runs only while
 `config.json` says `enabled` and requires nothing the Worker lacks.
 
-**Deploy.** The server writes the Worker configuration (`internal/edge/wrangler.go`): routes per
+**Deploy.** The server writes the Worker configuration (`internal/edge/config.go`): routes per
 edge format on the base URL host, the check route, `<domain>/*` per repo domain, a bucket binding
 per region, the copy queue and the cron. `GET /api/edge/worker.zip` is the ready-to-run Worker
 folder (`internal/edgedist`, see **Tooling**), refused when the build holds no Worker or one of
 another server version, so a deploy from it has every feature the server uses;
-`GET /api/edge/wrangler.jsonc` is for a checkout of `edge/`. Routes must be on zones of the
+`GET /api/edge/cloudflare.config.ts` is for a checkout of `edge/`. Routes must be on zones of the
 Worker's account: a repo domain zoned elsewhere gets no edge (the server serves it).
 
 **Deploy from the server** (`internal/edge/deploy.go`, `cloudflare.go`). With
-`edge.cloudflare_token` set, the server creates what `wrangler.jsonc` and `provision.ts` describe
+`edge.cloudflare_token` set, the server creates what `cloudflare.config.ts` and `provision.ts` describe
 through the Cloudflare v4 API. The account is the subdomain of `s3.endpoint`
 (`<account>.r2.cloudflarestorage.com`, or a jurisdiction host). Another endpoint, or a base URL
 host with a port (a route has none), refuses the deploy with that reason.
@@ -1900,10 +1900,10 @@ the objects under `edge/v1/` and their fields' meaning:
 - **Outdated.** When the Worker lacks a `requires` feature, a deploy is needed and Settings ›
   Overview shows a notice to those who can open Edge delivery.
 
-**Manual deploy.** In the Worker folder: `bun install`, `bunx wrangler login` (once), `bun run
-provision`, `bun run deploy`. Wrangler's OAuth login has no R2 scope, yet Cloudflare's R2 guides
-create buckets and notifications after a plain login. In CI, `CLOUDFLARE_API_TOKEN` (the server
-deploy's permissions) replaces the login. `go tool task release` ships the same folder.
+**Manual deploy.** In the Worker folder: `bun install`, `bunx cf auth login` (once), `bun run
+provision`, `bun run deploy` (using `cf` and `@cloudflare/vite-plugin`). In CI,
+`CLOUDFLARE_API_TOKEN` (the server deploy's permissions) replaces the login. `go tool task release`
+ships the same folder.
 
 **Revocation speed.** The Cache API keeps an object per data center and `cache.delete` purges only
 the local one, so `edge.access_ttl` (at most 5 minutes) is the bound.
@@ -3001,7 +3001,7 @@ the UI meets the server and the rules that need a reason.
   another tab is silent). Saving regions runs the group's **Test** first and saves nothing when a
   probe fails; clearing a region asks first, since the server stops writing to its bucket. Deploy
   is **From this server** (`POST /api/edge/deploy`, with a saved Cloudflare token) or **From a
-  computer** (`GET /api/edge/worker.zip`, deployed with wrangler). The speed test
+  computer** (`GET /api/edge/worker.zip`, deployed with `cf`). The speed test
   (`web/src/pages/server/edge/SpeedTest.svelte`) offers no run at an address other than
   `base_url`.
 - **Sign-in options, Storage, Nexus.** A page that connects to another system has **Test** where

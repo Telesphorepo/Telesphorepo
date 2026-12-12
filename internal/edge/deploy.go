@@ -34,7 +34,7 @@ import (
 
 // The deploy of the edge Worker from the server (POST /api/edge/deploy and the job edge.deploy):
 // with a Cloudflare API token (edge.cloudflare_token), the server makes in the Cloudflare account
-// of the R2 buckets what wrangler.jsonc and scripts/provision.ts describe, through the Cloudflare
+// of the R2 buckets what cloudflare.config.ts and scripts/provision.ts describe, through the Cloudflare
 // v4 API: the regional buckets, the copy queue, the notification rule of the home bucket, the
 // Worker with its bindings, its queue consumer, its cron and its zone routes. Each step reads
 // first and changes only what differs, so a deploy runs again safely.
@@ -59,8 +59,8 @@ const (
 	deployBackoffMax = time.Hour
 	// deployTimeout bounds one whole deploy.
 	deployTimeout = 10 * time.Minute
-	// The consumer of the copy queue (wrangler.jsonc: max_batch_size, max_retries,
-	// max_batch_timeout).
+	// The consumer of the copy queue (cloudflare.config.ts: maxBatchSize, maxRetries,
+	// maxBatchTimeout).
 	consumerBatch   = 100
 	consumerRetries = 10
 	consumerWaitMS  = 5000
@@ -162,7 +162,7 @@ func (p *deployPlan) hash() string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// plan returns the wanted state for s, or why s cannot run edge delivery (as wrangler.jsonc). The
+// plan returns the wanted state for s, or why s cannot run edge delivery (as cloudflare.config.ts). The
 // account is "" when the S3 endpoint names none.
 func (m *mod) plan(s *settings.Snapshot) (*deployPlan, error) {
 	if storage.Backend.Get(s) != "s3" {
@@ -700,7 +700,7 @@ func (r *deployRun) zoneOf(ctx context.Context, host string) (zoneRef, error) {
 			}
 		}
 		msg += " Move the zone into this account, or deploy from a computer with the route of " + host +
-			" taken out of wrangler.jsonc: the server then serves that host itself. If the zone is in this account, give the token DNS & Zones › Zone: Read in a policy of All Domains or of that domain."
+			" taken out of cloudflare.config.ts: the server then serves that host itself. If the zone is in this account, give the token DNS & Zones › Zone: Read in a policy of All Domains or of that domain."
 		return zoneRef{}, &stepError{step: stepZones, msg: msg}
 	}
 	if found.Status != "" && found.Status != "active" {

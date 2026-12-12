@@ -18,26 +18,15 @@ import (
 	"github.com/Telesphorepo/Telesphorepo/internal/edgedist"
 )
 
-// edgeDir holds the edge Worker (TypeScript, bun, wrangler).
+// edgeDir holds the edge Worker (TypeScript, bun, cf, vite).
 const edgeDir = "edge"
 
 // edgeDist is the folder that the server embeds the edge Worker folder from (internal/edgedist).
 const edgeDist = "internal/edgedist/dist"
 
-// edgeVersionDefine is the global that the bundle of the Worker defines to the server version
-// (wrangler --define): the build that the Worker reports.
-const edgeVersionDefine = "TELESPHOREPO_VERSION"
-
 // edgeDevScripts are the scripts of edge/package.json that need the sources; the Worker folder
 // of a download or a release has the bundle only, so its package.json leaves them out.
 var edgeDevScripts = []string{"build", "typecheck"}
-
-// jsString is s as a JavaScript string literal, the define value of the version; the server's
-// wrangler.jsonc (internal/edge) defines the same value.
-func jsString(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
-}
 
 // edgeBundle is the edge Worker folder of one build: the bundle and the files next to it, in a
 // temporary folder.
@@ -48,10 +37,10 @@ type edgeBundle struct {
 
 func (b *edgeBundle) close() { os.RemoveAll(b.tmp) }
 
-// bundleEdge bundles the edge Worker (wrangler deploy --dry-run --outdir) with the version
-// defined and gathers the Worker folder: the bundle (dist/), package.json without the scripts
-// that need the sources, bun.lock, the provision script and the README of edge/. It returns nil
-// when edge/ does not exist, and fails without bun.
+// bundleEdge bundles the edge Worker (vite build) with the version defined and gathers the Worker
+// folder: the bundle (dist/), vite.config.ts, package.json without the scripts that need the
+// sources, bun.lock, the provision script and the README of edge/. It returns nil when edge/ does
+// not exist, and fails without bun.
 func bundleEdge(ctx context.Context, version string) (*edgeBundle, error) {
 	if st, err := os.Stat(filepath.Join(edgeDir, "package.json")); err != nil || st.IsDir() {
 		note("skipping the edge Worker: %s/package.json does not exist", edgeDir)
@@ -71,11 +60,11 @@ func bundleEdge(ctx context.Context, version string) (*edgeBundle, error) {
 	}
 	b := &edgeBundle{files: map[string]string{}, tmp: tmp}
 	out := filepath.Join(tmp, "dist")
-	step("bundling the edge Worker %s (wrangler deploy --dry-run)", version)
-	// The script goes first: --define takes several values, so it would take a script after it.
-	if err := runStep(ctx, edgeDir, []string{"WRANGLER_SEND_METRICS=false"}, bun, "x", "wrangler", "deploy", "src/index.ts",
-		"--dry-run", "--outdir", out, "--name", "telesphorepo-edge", "--compatibility-date", "2026-10-01",
-		"--define", edgeVersionDefine+":"+jsString(version)); err != nil {
+	step("bundling the edge Worker %s (vite build)", version)
+	if err := runStep(ctx, edgeDir, []string{
+		"TELESPHOREPO_VERSION=" + version,
+		"TELESPHOREPO_OUTDIR=" + out,
+	}, bun, "x", "vite", "build"); err != nil {
 		b.close()
 		return nil, fmt.Errorf("bundling the edge Worker failed: %w", err)
 	}
@@ -100,7 +89,7 @@ func bundleEdge(ctx context.Context, version string) (*edgeBundle, error) {
 		b.close()
 		return nil, err
 	}
-	for _, f := range []string{"bun.lock", "README.md", "scripts/provision.ts"} {
+	for _, f := range []string{"bun.lock", "README.md", "vite.config.ts", "scripts/provision.ts"} {
 		src := filepath.Join(edgeDir, filepath.FromSlash(f))
 		if _, err := os.Stat(src); err == nil {
 			b.files[f] = src

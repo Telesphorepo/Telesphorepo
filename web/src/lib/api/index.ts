@@ -423,11 +423,11 @@ export const api = {
     speedFiles: () => request<T.EdgeSpeedFiles>("GET", "/api/edge/speedtest"),
     /** A pass of the speed test: for 10 minutes the Worker reads a download from the bucket that this browser names. */
     speedPass: () => request<T.EdgeSpeedPass>("POST", "/api/edge/speedtest"),
-    /** The wrangler.jsonc that the server builds from its settings, for a checkout of edge/. */
-    wranglerConfig: () => requestText("/api/edge/wrangler.jsonc"),
+    /** The cloudflare.config.ts that the server builds from its settings, for a checkout of edge/. */
+    workerConfig: () => requestText("/api/edge/cloudflare.config.ts"),
     /** The address of the file, for a download link. */
-    wranglerURL: "/api/edge/wrangler.jsonc",
-    /** The address of the edge Worker folder (a zip with the wrangler.jsonc in it), for a download link. */
+    workerConfigURL: "/api/edge/cloudflare.config.ts",
+    /** The address of the edge Worker folder (a zip with the cloudflare.config.ts in it), for a download link. */
     workerURL: "/api/edge/worker.zip",
   },
 

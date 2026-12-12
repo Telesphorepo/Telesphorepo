@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -61,16 +60,11 @@ func TestEdgeCheck(t *testing.T) {
 	}
 
 	// The Worker configuration puts the reserved path on a route of the Worker.
-	resp, body := s.Do(t, s.NewRequest(t, http.MethodGet, "/api/edge/wrangler.jsonc", nil), s.Admin())
+	resp, body := s.Do(t, s.NewRequest(t, http.MethodGet, "/api/edge/cloudflare.config.ts", nil), s.Admin())
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/edge/wrangler.jsonc = %d: %s", resp.StatusCode, body)
+		t.Fatalf("GET /api/edge/cloudflare.config.ts = %d: %s", resp.StatusCode, body)
 	}
-	var cfg struct {
-		Routes []string `json:"routes"`
-	}
-	if err := json.Unmarshal(parseWrangler(t, body), &cfg); err != nil {
-		t.Fatalf("wrangler.jsonc: %v", err)
-	}
+	cfg := parseCloudflareConfig(t, body)
 	if want := host + "/.well-known/telesphorepo-edge/*"; !slices.Contains(cfg.Routes, want) {
 		t.Errorf("routes = %v, want %s", cfg.Routes, want)
 	}

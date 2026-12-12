@@ -3,7 +3,7 @@
 # BuildKit (docker, buildx) and buildah (podman) set BUILDPLATFORM, TARGETOS and TARGETARCH. A
 # plain build sets them to the host, so it builds for the host.
 
-# Node of .node-version (the two stages below run Vite and Wrangler with it).
+# Node of .node-version (the two stages below run Vite and cf with it).
 FROM --platform=$BUILDPLATFORM node:26.15.0-alpine3.24 AS node
 
 # The UI is platform independent: build it once on the build platform.

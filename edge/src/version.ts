@@ -1,6 +1,6 @@
 // VERSION is the server version that this Worker was built with, for people (the status and the
-// check show it): the define TELESPHOREPO_VERSION of the wrangler.jsonc that the server gives (and
-// of the bundle of a release, `--define TELESPHOREPO_VERSION:'"v1.2.3"'`). A build without it is
+// check show it): defined by vite.config.ts from TELESPHOREPO_VERSION or from
+// `export const telesphorepoVersion` in the server's cloudflare.config.ts. A build without it is
 // "dev", like a server binary built without -X main.version. Whether the Worker serves depends on
 // its features (features.ts), never on this.
 declare const TELESPHOREPO_VERSION: string | undefined;
