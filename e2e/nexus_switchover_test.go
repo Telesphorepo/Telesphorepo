@@ -36,6 +36,7 @@ type nexusSwitchOverOf struct {
 // nexusRepoState is the part of a source repo that the switch-over test reads.
 type nexusRepoState struct {
 	Name       string             `json:"name"`
+	Type       string             `json:"type"`
 	Target     string             `json:"target"`
 	SwitchOver *nexusSwitchOverOf `json:"switch_over"`
 	Rehearsals []string           `json:"rehearsals"`
@@ -46,6 +47,7 @@ type nexusRepoState struct {
 type nexusSourceState struct {
 	State        string           `json:"state"`
 	Status       string           `json:"status"`
+	NexusError   string           `json:"nexus_error"`
 	Copying      int              `json:"copying"`
 	SwitchedOver int              `json:"switched_over"`
 	Repos        []nexusRepoState `json:"repos"`
@@ -246,8 +248,9 @@ func nexusSwitchOver(t *testing.T, n *Nexus, s *Server) {
 	// Switch over everything: tB switches over, and the source is done.
 	nexusCutOver(t, s, source.ID)
 	got = nexusState(t, s, source.ID)
-	if got.Copying != 0 || got.SwitchedOver != 2 || got.repo(t, srcB).SwitchOver == nil {
-		t.Fatalf("source after switching over everything: %+v, want both repos switched over", got)
+	if got.NexusError != "" || got.Copying != 0 || got.SwitchedOver != 2 || got.repo(t, srcB).SwitchOver == nil ||
+		got.repo(t, srcA).Type != "hosted" || got.repo(t, srcB).Type != "hosted" {
+		t.Fatalf("source after switching over everything: %+v, want no nexus_error and both hosted repos switched over", got)
 	}
 	if resp, b := rawPut(t, s, "/raw/"+tB+"/dist/here.txt", []byte("published here"), s.PublishAuth(t, s.AdminUser, tB)); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("PUT to %s after switching over everything: status %d, want 201: %s", tB, resp.StatusCode, b)

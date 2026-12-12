@@ -107,12 +107,13 @@ func encode(v any) []byte {
 // config serves config.json: the crates and the API of this repo, and auth-required when a person
 // must sign in to read it, so Cargo sends its token with every request.
 func (h *Handler) config(w http.ResponseWriter, r *http.Request, c *route.Call) {
-	base := h.host.API.BaseURL(r) + "/cargo/" + c.Repo.Name
+	dlBase := h.host.API.RepoURL(r, name, c.Repo.Name)
+	apiBase := h.host.API.BaseURL(r) + "/cargo/" + c.Repo.Name
 	doc := struct {
 		DL           string `json:"dl"`
 		API          string `json:"api"`
 		AuthRequired bool   `json:"auth-required,omitempty"`
-	}{DL: base + "/crates/{crate}/{crate}-{version}.crate", API: base, AuthRequired: !c.Repo.AnonymousRead}
+	}{DL: dlBase + "/crates/{crate}/{crate}-{version}.crate", API: apiBase, AuthRequired: !c.Repo.AnonymousRead}
 	format.WriteDocument(w, r, "application/json", format.NewDocument(encode(doc)))
 }
 

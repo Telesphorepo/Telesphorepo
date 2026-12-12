@@ -85,10 +85,21 @@ type Manifest struct {
 	CIProviders   []ci.Provider
 	ResolveClient func(r *http.Request) httpx.Client
 	Hosts         []func(s *settings.Snapshot) string
+	HostHandlers  []HostHandler
 	DomainPaths   []string
 	TokenKinds    []TokenKind
 	Demo          *DemoData
 	Seed          SeedFunc
+}
+
+// HostHandler serves additional hostnames owned by a module (besides base_url, Hosts and
+// repo_domains). Domains returns the configured hostnames for settings s (lower case, no port).
+// Serve handles a request to one of those hostnames with the route table next, returning false
+// when the feature is inactive so the host check answers 421.
+type HostHandler struct {
+	Module  string
+	Domains func(s *settings.Snapshot) []string
+	Serve   func(w http.ResponseWriter, r *http.Request, next http.Handler) bool
 }
 
 // Permissions is a subsystem of the module and its permissions.
@@ -205,6 +216,13 @@ func (x *Extender) ResolveClient(fn func(r *http.Request) httpx.Client) {
 // names: fn returns it for the settings s, in lower case without a port, or "" for none (e.g. the
 // host of docker.upload_url). A request to any other host gets 421 once base_url is set.
 func (x *Extender) Host(fn func(s *settings.Snapshot) string) { x.m.Hosts = append(x.m.Hosts, fn) }
+
+// HostHandler registers a handler for extra hostnames owned by the module (besides base_url, Hosts
+// and repo_domains). The server's own hosts and repo_domains always take precedence.
+func (x *Extender) HostHandler(h HostHandler) {
+	h.Module = x.m.Module.ID
+	x.m.HostHandlers = append(x.m.HostHandlers, h)
+}
 
 // DomainPath keeps the routes of prefix, a root prefix of the module (RootPrefix), on a repo
 // domain (the setting repo_domains), where every other path is a file of the domain's repo.

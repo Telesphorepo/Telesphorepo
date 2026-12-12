@@ -273,12 +273,15 @@ func RunWith(ctx context.Context, boot *config.Boot, opts Options) error {
 	// saved state.
 	var extraHosts []func(*settings.Snapshot) string
 	var domainPaths []string
+	var hostHandlers []module.HostHandler
 	for _, m := range b.Manifests {
 		extraHosts = append(extraHosts, m.Hosts...)
 		domainPaths = append(domainPaths, m.DomainPaths...)
+		hostHandlers = append(hostHandlers, m.HostHandlers...)
 	}
-	hostCheck := newHosts(set, k.Repos, b.Formats, extraHosts, domainPaths)
+	hostCheck := newHosts(set, k.Repos, b.Formats, extraHosts, domainPaths, hostHandlers)
 	k.RepoDomains = hostCheck.domains
+	k.HostConflict = hostCheck.conflict
 	shared := module.NewShared()
 	hosts := make([]*module.Host, len(b.Manifests))
 	for i, m := range b.Manifests {

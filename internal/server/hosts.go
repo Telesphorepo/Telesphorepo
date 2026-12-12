@@ -15,6 +15,7 @@ import (
 
 	"github.com/Telesphorepo/Telesphorepo/internal/format"
 	"github.com/Telesphorepo/Telesphorepo/internal/httpx"
+	"github.com/Telesphorepo/Telesphorepo/internal/module"
 	"github.com/Telesphorepo/Telesphorepo/internal/repos"
 	"github.com/Telesphorepo/Telesphorepo/internal/route"
 	"github.com/Telesphorepo/Telesphorepo/internal/settings"
@@ -33,24 +34,38 @@ type hostSet struct {
 
 // hosts is the host check in front of the route table (see ServeHTTP).
 type hosts struct {
-	set     *settings.Service
-	repos   *repos.Service
-	formats *format.Registry
-	mux     *route.Mux
-	view    *settings.View[*hostSet]
-	served  *settings.View[map[string]string] // repo_domains without the hosts of the server (domains)
-	next    http.Handler
+	set          *settings.Service
+	repos        *repos.Service
+	formats      *format.Registry
+	mux          *route.Mux
+	hostHandlers []module.HostHandler
+	view         *settings.View[*hostSet]
+	served       *settings.View[map[string]string]             // repo_domains without the hosts of the server (domains)
+	extra        *settings.View[map[string]module.HostHandler] // module HostHandler domains without own and repo_domains
+	next         http.Handler
 }
 
 // domains returns the repo domains of s that the host check serves: repo_domains without the
 // lines whose domain is a host of the server itself (module.Kernel.RepoDomains).
 func (h *hosts) domains(s *settings.Snapshot) map[string]string { return h.served.Get(s) }
 
+// conflict reports why host cannot be claimed by a module HostHandler in settings s (own host or
+// repo_domains), or "" when free (module.Kernel.HostConflict).
+func (h *hosts) conflict(s *settings.Snapshot, host string) string {
+	if h.view.Get(s).own[host] {
+		return host + " is an address of this server itself"
+	}
+	if repo, ok := settings.DomainsOf(s)[host]; ok {
+		return fmt.Sprintf("%s is already a repository domain for %s", host, repo)
+	}
+	return ""
+}
+
 // newHosts returns the host check without its route table: domains answers before the modules'
 // Init, which reads it (the edge module at startup); attach gives it the route table.
 func newHosts(set *settings.Service, rs *repos.Service, formats *format.Registry,
-	extra []func(*settings.Snapshot) string, paths []string) *hosts {
-	h := &hosts{set: set, repos: rs, formats: formats}
+	extra []func(*settings.Snapshot) string, paths []string, handlers []module.HostHandler) *hosts {
+	h := &hosts{set: set, repos: rs, formats: formats, hostHandlers: handlers}
 	h.view = settings.NewView(func(s *settings.Snapshot) *hostSet {
 		hs := &hostSet{own: map[string]bool{}, paths: paths}
 		base := settings.BaseURL.Get(s)
@@ -79,6 +94,22 @@ func newHosts(set *settings.Service, rs *repos.Service, formats *format.Registry
 		}
 		return out
 	})
+	h.extra = settings.NewView(func(s *settings.Snapshot) map[string]module.HostHandler {
+		own := h.view.Get(s).own
+		repoDomains := settings.DomainsOf(s)
+		out := map[string]module.HostHandler{}
+		for _, hh := range h.hostHandlers {
+			for _, host := range hh.Domains(s) {
+				if host == "" || own[host] || repoDomains[host] != "" {
+					continue
+				}
+				if _, exists := out[host]; !exists {
+					out[host] = hh
+				}
+			}
+		}
+		return out
+	})
 	return h
 }
 
@@ -101,13 +132,22 @@ func (h *hosts) shadowed(s *settings.Snapshot) []string {
 	return out
 }
 
-// warnShadowed logs, at warn level, each line of repo_domains in s that the host check skips.
-// It runs at startup and after every settings change, so once per snapshot. A save of the
-// general settings refuses such a line, so it comes from TR_REPO_DOMAINS or from a later change
-// of another host (an override of base_url, docker.upload_url).
+// warnShadowed logs, at warn level, each line of repo_domains in s that the host check skips, and
+// each module HostHandler domain shadowed by an own host or repo_domains. It runs at startup and
+// after every settings change, so once per snapshot. A save of the settings refuses such a line,
+// so it comes from an env override or from a later change of another host.
 func (h *hosts) warnShadowed(log *slog.Logger, s *settings.Snapshot) {
 	for _, line := range h.shadowed(s) {
 		log.Warn("repo_domains: this domain is a host of the server itself, which answers it as itself; take the line out", "line", line)
+	}
+	own := h.view.Get(s).own
+	repoDomains := settings.DomainsOf(s)
+	for _, hh := range h.hostHandlers {
+		for _, host := range hh.Domains(s) {
+			if own[host] || repoDomains[host] != "" {
+				log.Warn("module host domain is shadowed by the server or repo_domains; take it out", "module", hh.Module, "host", host)
+			}
+		}
 	}
 }
 
@@ -126,9 +166,10 @@ func hostOf(h string) string {
 //
 //  1. a repo domain (repo_domains) that is no host of the server itself: the request reads the
 //     domain's repo (domain);
-//  2. base_url is empty: every host is served (setup and the first sign-in need it);
-//  3. the base URL host, a host of a module (the Docker upload host) or a loopback name: served;
-//  4. GET /healthz: answered on any host, for container and load balancer health checks;
+//  2. the base URL host, a host of a module (the Docker upload host), a loopback name, or
+//     GET/HEAD /healthz: served;
+//  3. an active module HostHandler domain (e.g. Nexus redirect domains): served by the module;
+//  4. base_url is empty: every host is served (setup and the first sign-in need it);
 //  5. any other: 421 Misdirected Request.
 //
 // It costs a map lookup per request: the sets are views of the settings snapshot.
@@ -142,7 +183,16 @@ func (h *hosts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.domain(w, r, name, hs.paths)
 		return
 	}
-	if hs.open || hs.own[host] || (r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
+	if hs.own[host] || (r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
+		h.next.ServeHTTP(w, r)
+		return
+	}
+	if hh, ok := h.extra.Get(snap)[host]; ok {
+		if hh.Serve(w, r, h.next) {
+			return
+		}
+	}
+	if hs.open {
 		h.next.ServeHTTP(w, r)
 		return
 	}
@@ -267,10 +317,18 @@ func (h *hosts) checkDomains(d *settings.Draft) {
 	}
 	next := settings.DomainsOf(d.Next)
 	own := h.view.Get(d.Next).own
+	claimed := map[string]string{}
+	for _, hh := range h.hostHandlers {
+		for _, host := range hh.Domains(d.Next) {
+			if host != "" {
+				claimed[host] = hh.Module
+			}
+		}
+	}
 	// The repos of the domains that the change adds or points elsewhere, in one lookup.
 	var names []string
 	for host, name := range next {
-		if !own[host] && prev[host] != name {
+		if !own[host] && claimed[host] == "" && prev[host] != name {
 			names = append(names, name)
 		}
 	}
@@ -280,6 +338,10 @@ func (h *hosts) checkDomains(d *settings.Draft) {
 		name := next[host]
 		if own[host] {
 			msgs = append(msgs, host+" is an address of this server itself")
+			continue
+		}
+		if mod := claimed[host]; mod != "" {
+			msgs = append(msgs, fmt.Sprintf("%s is already used by %s", host, mod))
 			continue
 		}
 		if prev[host] == name {

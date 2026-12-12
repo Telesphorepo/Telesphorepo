@@ -88,6 +88,10 @@ type Router struct {
 // Module returns the ID of the module that owns the router.
 func (r *Router) Module() string { return r.module }
 
+// Dispatch sends a rewritten request through the route table so the target route's policy and
+// handler serve it.
+func (r *Router) Dispatch(w http.ResponseWriter, req *http.Request) { r.mux.root.ServeHTTP(w, req) }
+
 // Handle registers pattern (net/http ServeMux syntax) with policy p. It panics at startup when
 // the path lies outside what the module owns, or when the policy breaks a rule of the server: a
 // password, a read token or a device reaches only GET and HEAD routes without a server permission

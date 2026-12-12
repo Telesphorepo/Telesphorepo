@@ -162,8 +162,8 @@ type Source struct {
 type SourceDetail struct {
 	Source
 	Repos []SourceRepo `json:"repos"`
-	// NexusError says why the list holds only the mapped repos: Nexus could not be reached,
-	// or the source is cut over and has no credentials. "" when Nexus listed its repos.
+	// NexusError says why a mirroring source's list holds only the mapped repos (Nexus could not
+	// be reached). "" when Nexus listed its repos, or when the source is cut over.
 	NexusError string `json:"nexus_error"`
 }
 
@@ -173,7 +173,7 @@ type SourceDetail struct {
 type SourceRepo struct {
 	Name         string `json:"name"`
 	Format       string `json:"format"`
-	Type         string `json:"type"` // "" for a mapped repo that Nexus did not list
+	Type         string `json:"type"` // hosted, proxy, or group
 	Supported    bool   `json:"supported"`
 	Reason       string `json:"reason"`
 	Offline      bool   `json:"offline"`
@@ -586,18 +586,19 @@ func (s *Service) Detail(ctx context.Context, id int64) (*SourceDetail, error) {
 	}
 
 	var listed []Repository
-	cl, err := s.client(row)
-	switch {
-	case errors.Is(err, ErrCutOver):
-		d.NexusError = "the source is cut over; its credentials are deleted"
-	case err != nil:
-		d.NexusError = err.Error()
-	default:
-		if listed, err = cl.Repositories(ctx); err != nil {
+	var cl *Client
+	asked := false
+	if row.State == StateMirroring {
+		cl, err = s.client(row)
+		if err != nil {
+			d.NexusError = err.Error()
+		} else if listed, err = cl.Repositories(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			d.NexusError = err.Error()
+		} else {
+			asked = true
 		}
 	}
 	seen := make(map[string]bool, len(listed))
@@ -630,10 +631,10 @@ func (s *Service) Detail(ctx context.Context, id int64) (*SourceDetail, error) {
 			continue
 		}
 		tf, reason := s.support(Repository{Format: m.SourceFormat, Type: m.Kind, Online: true}, true)
-		if d.NexusError == "" {
+		if asked {
 			reason = "Nexus no longer lists this repository."
 		}
-		d.Repos = append(d.Repos, SourceRepo{Name: m.SourceRepo, Format: m.SourceFormat,
+		d.Repos = append(d.Repos, SourceRepo{Name: m.SourceRepo, Format: m.SourceFormat, Type: m.Kind,
 			Supported: reason == "", Reason: reason, TargetFormat: tf, Members: []string{}, TargetMembers: []string{},
 			Questions: []format.Question{}, Facts: map[string]any{}})
 	}
@@ -692,7 +693,7 @@ func (s *Service) Detail(ctx context.Context, id int64) (*SourceDetail, error) {
 			}
 		}
 	}
-	if cl != nil {
+	if asked {
 		s.checkPublic(ctx, id, cl, d.Repos)
 	}
 	slices.SortFunc(d.Repos, func(a, b SourceRepo) int {

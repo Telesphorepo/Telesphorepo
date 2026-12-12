@@ -26,15 +26,17 @@ const (
 
 const jsonType = "application/json"
 
-// repoBase is <base>/nuget/<repo> for the request.
+// repoBase is <base>/nuget/<repo> (or the rewritten repo base) for the request.
 func (h *Handler) repoBase(r *http.Request, repo *repos.Repo) string {
-	return h.host.API.BaseURL(r) + "/nuget/" + repo.Name
+	return h.host.API.RepoURL(r, name, repo.Name)
 }
 
-// serviceIndex answers the service index of the repo: every resource is under /nuget/{repo}/,
-// so dotnet sends the credentials of the source to each of them.
+// serviceIndex answers the service index of the repo: every read resource stays under the
+// requested repo base so dotnet sends the credentials of the source to each of them; publish uses
+// the server's own address.
 func (h *Handler) serviceIndex(w http.ResponseWriter, r *http.Request, c *route.Call) {
 	base := h.repoBase(r, c.Repo)
+	publishBase := h.host.API.BaseURL(r) + "/nuget/" + c.Repo.Name
 	type res struct {
 		ID      string `json:"@id"`
 		Type    string `json:"@type"`
@@ -49,7 +51,7 @@ func (h *Handler) serviceIndex(w http.ResponseWriter, r *http.Request, c *route.
 	for _, t := range []string{"SearchQueryService", "SearchQueryService/3.0.0-beta", "SearchQueryService/3.0.0-rc", "SearchQueryService/3.5.0"} {
 		rs = append(rs, res{base + "/query", t, "Search of the package ids of the hosted packages"})
 	}
-	rs = append(rs, res{base + "/package", "PackagePublish/2.0.0", "Push with a publish session as the API key"})
+	rs = append(rs, res{publishBase + "/package", "PackagePublish/2.0.0", "Push with a publish session as the API key"})
 	rs = append(rs, res{base + "/vulnerabilities/index.json", "VulnerabilityInfo/6.7.0", "This server knows no vulnerabilities"})
 	body, _ := json.Marshal(map[string]any{"version": "3.0.0", "resources": rs})
 	format.WriteDocument(w, r, jsonType, format.NewDocument(body))

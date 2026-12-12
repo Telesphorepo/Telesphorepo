@@ -29,6 +29,15 @@ func (a *API) Decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return httpx.DecodeJSON(w, r, settings.MaxJSONSize.Get(a.Settings()), v)
 }
 
+type repoBaseKey struct{}
+
+// WithRepoBase overrides the repository base URL that API.RepoURL returns for r (without a
+// trailing slash), e.g. when a Nexus URL rewrite serves /repository/<name>/... internally as
+// /<format>/<name>/... so generated URLs stay on the client's origin and prefix.
+func WithRepoBase(r *http.Request, base string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), repoBaseKey{}, base))
+}
+
 // BaseURL is the base_url setting, else the URL the client reached the server at (the scheme of
 // httpx.ClientScheme and the host of the request).
 func (a *API) BaseURL(r *http.Request) string {
@@ -36,6 +45,15 @@ func (a *API) BaseURL(r *http.Request) string {
 		return base
 	}
 	return httpx.ClientScheme(r) + "://" + r.Host
+}
+
+// RepoURL is the base URL of a format repository for r, without a trailing slash: the override set
+// by WithRepoBase when present, else BaseURL(r) + "/" + format + "/" + repo.
+func (a *API) RepoURL(r *http.Request, format, repo string) string {
+	if base, ok := r.Context().Value(repoBaseKey{}).(string); ok && base != "" {
+		return base
+	}
+	return a.BaseURL(r) + "/" + format + "/" + repo
 }
 
 // Fail maps a kernel error to its status code without leaking internals.

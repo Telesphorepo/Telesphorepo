@@ -78,10 +78,15 @@ func Module() module.Module {
 				Clear:   func(ctx context.Context, op *ops.Op) error { return m.svc.clearMerge(ctx, op) }})
 			x.RepoField(m.rehearsalField())
 			x.RepoField(m.moveField())
+			x.RootPrefix(nexusPrefix)
+			x.HostHandler(m.redirectHostHandler())
 			x.Settings(&settings.Group{ID: "nexus", Label: "Nexus migration", Perm: PermManage,
 				Defs: []*settings.Def{SyncInterval.Def()}})
+			x.Settings(&settings.Group{ID: "nexus_redirects", Label: "Nexus URL redirects", Perm: PermManage, Page: "/settings/nexus",
+				Defs: []*settings.Def{Redirects.Def(), RedirectDomains.Def()}})
 			x.Init(func(ctx context.Context, h *module.Host) error {
 				m.h = h
+				h.Settings.AddCheck("nexus_redirects", m.checkRedirectDomains)
 				h.Repos.OnPurge(purge(h.DB.W)) // empties the module's rows of a repo in batches before the repo row goes
 				m.svc = New(h.DB, h.Settings, h.Repos, h.Assets, h.Ops, h.Formats, h.Audit, h.Log, h.Context(), h.Go)
 				m.svc.username = h.Auth.Username
@@ -121,6 +126,7 @@ type mod struct {
 }
 
 func (m *mod) routes(r *route.Router) {
+	r.Handle(nexusPrefix, route.Public, m.redirectRoute(r))
 	r.Handle("POST /api/nexus/sources", route.UIPerm(PermManage), m.createNexusSource)
 	r.Handle("GET /api/nexus/sources", route.UIPerm(PermManage), m.listNexusSources)
 	r.Handle("GET /api/nexus/sources/{id}", route.UIPerm(PermManage), m.getNexusSource)

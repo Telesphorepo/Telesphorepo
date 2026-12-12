@@ -493,6 +493,7 @@ type nexusSource struct {
 	State         string            `json:"state"` // "mirroring" | "cut_over"
 	LastError     string            `json:"last_error"`
 	Status        string            `json:"status"`
+	NexusError    string            `json:"nexus_error"`
 	NextSyncAt    *time.Time        `json:"next_sync_at"`
 	RunningSyncID int64             `json:"running_sync_id"`
 	LastSync      *nexusSync        `json:"last_sync"`
@@ -1373,6 +1374,19 @@ func TestNexus(t *testing.T) {
 		// bytes of an imported package is the same package (the switch-over subtest publishes
 		// after a cut-over).
 		nexusCutOver(t, s, src.ID)
+		after := nexusGetSource(t, s, src.ID)
+		if after.NexusError != "" {
+			t.Fatalf("GET cut-over source: nexus_error %q, want empty", after.NexusError)
+		}
+		for _, want := range []struct{ repo, typ string }{
+			{rs.maven, "hosted"},
+			{rs.proxy, "proxy"},
+			{rs.group, "group"},
+		} {
+			if r := after.repo(t, want.repo); r.Type != want.typ || !r.Supported {
+				t.Fatalf("cut-over source repo %s: type %q supported %v, want %q and true", want.repo, r.Type, r.Supported, want.typ)
+			}
+		}
 		if st, b := debUpload(t, s, targets[rs.apt], debs.hello2, s.PublishAuth(t, s.AdminUser, targets[rs.apt])); st != http.StatusOK {
 			t.Fatalf("identical debian upload after cut-over: status %d, want 200: %s", st, b)
 		}

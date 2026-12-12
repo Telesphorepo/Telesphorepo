@@ -97,7 +97,7 @@ func (h *Handler) whoami(w http.ResponseWriter, r *http.Request, c *route.Call) 
 
 // urlBase is the registry URL of the repo of the request, without a trailing slash.
 func (h *Handler) urlBase(r *http.Request, repo *repos.Repo) string {
-	return h.host.API.BaseURL(r) + "/npm/" + repo.Name
+	return h.host.API.RepoURL(r, name, repo.Name)
 }
 
 // failRead answers an error of a read: 404 for a name the repo does not have, 502 for a remote

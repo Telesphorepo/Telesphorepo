@@ -108,14 +108,17 @@ records a refused request too. The host check reads `r.Host` (never `X-Forwarded
 the settings snapshot, so it costs a map lookup. A host of `repo_domains` is served in repo-domain
 mode, unless it is the base URL host, a module host or a loopback name: such a line never takes
 the host over, wherever it came from (`TR_REPO_DOMAINS` or a later change of `base_url` can make
-one that a save would refuse); the server answers as itself and warns. With `base_url` empty every
-host is served (setup needs it); else the base URL host, module hosts, loopback names and
-`/healthz` are served, and anything else is 421.
+one that a save would refuse); the server answers as itself and warns. Next come own hosts (base
+URL host, module hosts, loopback names) and `GET`/`HEAD` `/healthz`, then active module host
+handlers (`module.Extender.HostHandler`, excluded if shadowed by an own host or `repo_domains`,
+with conflict checks via `Kernel.HostConflict`), then open mode when `base_url` is empty (setup
+needs it), and anything else is 421.
 
 Repo-domain mode only reads (405 otherwise). A path `P` becomes `/<format>/<repo>P` on the same
 route and policy with its escaping kept, so `httpx.RepoPath` checks it as on the base URL. Its
 policy reads no session cookie, a 401 always carries the Basic challenge, and no web UI page is
-served there.
+served there. `route.WithRepoBase` / `API.RepoURL` lets a rewritten read request override the
+download base URL that formats (npm, NuGet, Cargo) embed in rendered documents.
 
 **Route policy.** Each route is registered with a `route.Policy` (`internal/route/policy.go`), and
 no handler checks credentials. `route.FormatRead` accepts anyone who can read, including devices
@@ -2048,8 +2051,22 @@ estimates progress from it.
   publishes start there; when no mapped hosted repo copies any more, it also cuts the source over
   and empties its credentials. If a repo failed, nothing switches over and they keep copying. A
   cancelled switch-over changes nothing; a restart continues an interrupted one. After cut-over
-  the source's writes answer 409 and the history stays. Groups and proxies need no switch-over:
-  they serve from this server already.
+  the source's writes answer 409, the history stays, and `Detail` skips calling Nexus (no
+  `nexus_error`) while returning each mapped repo with its recorded kind (`hosted`, `proxy`,
+  `group`). Groups and proxies need no switch-over: they serve from this server already.
+- **URL redirects.** Post-migration read-only compatibility for Nexus 3 download URLs
+  (`internal/nexus/redirect.go`), independent of `nexus_sources`. Off by default (`nexus.redirects`).
+  When on, `GET` and `HEAD` to `/repository/<name>/<rest>` (on the server's own host or any
+  hostname in `nexus.redirect_domains`, served through `module.Extender.HostHandler`) resolve
+  `<name>` through `Repos.ByName` (supporting repository redirects; refusing non-repo-rooted
+  formats such as Docker with 404), rewrite internally to `/<format>/<name>/<rest>` preserving
+  `RawPath` (scoped npm `%2f`), set `route.WithRepoBase` so format documents keep download URLs
+  under `/repository/<name>` on the client's host, rewrite relative `/<format>/<repo>/` `Location`
+  headers back to `/repository/<name>/`, and dispatch through the route table so format policies
+  and access checks apply identically. Extra Nexus domains mark the request with
+  `route.WithRepoDomain` (no UI session cookie) and answer 404 for non-`/repository/` paths. Any
+  method other than `GET` or `HEAD` answers 405 (`Allow: GET, HEAD`): publishing always uses
+  Telesphorepo's own addresses.
 - **Rehearsal repositories.** `POST .../repos/{repo}/rehearsal` creates `<target>-rehearsal`, a
   private hosted repo like the target, where its publishers try their builds before the
   switch-over. Its repo field `rehearsal_for` is set only by this route (an API create or update
@@ -2094,11 +2111,14 @@ estimates progress from it.
     operation back; copied files stay.
 - **Delete.** `DELETE .../sources/{id}` removes the source and its history. The repos and their
   files stay.
-- **UI.** The admin-only **Nexus** pages (`/#/settings/nexus`, the **merge plan** and the
-  **merge**): `web/src/pages/server/NexusSource.svelte` and `web/src/pages/server/nexus/`. While a
-  repo has the `mirror` operation, its page shows the operation's message to the people who could
-  upload or delete. A new CI pipeline that starts from a repo that still copies from Nexus gets its
-  rehearsal repo chosen in its place.
+- **UI.** The admin-only **Nexus** pages (`/#/settings/nexus`, which also holds the Nexus URL
+  redirects settings form, `/#/settings/nexus/:id`, the **merge plan** and the **merge**):
+  `web/src/pages/server/NexusMigration.svelte`, `NexusSource.svelte` and
+  `web/src/pages/server/nexus/`. A cut-over source shows a completion summary card linking to Nexus
+  URL redirects instead of a connection error or pick controls. While a repo has the `mirror`
+  operation, its page shows the operation's message to the people who could upload or delete. A new
+  CI pipeline that starts from a repo that still copies from Nexus gets its rehearsal repo chosen
+  in its place.
 
 ## Group and proxy repositories
 

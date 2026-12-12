@@ -66,6 +66,7 @@
   import SearchXIcon from "@lucide/svelte/icons/search-x";
   import LockIcon from "@lucide/svelte/icons/lock";
   import EllipsisIcon from "@lucide/svelte/icons/ellipsis";
+  import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
 
   let { id, sync }: { id: number; sync: number | null } = $props();
 
@@ -75,11 +76,15 @@
   const source = new Resource(() => api.nexus.get(id));
   // Ten syncs a page: a sync runs every interval, so the list stays short and "Load more" reads back.
   const syncs = new Keyset((p) => api.nexus.syncs(id, p), 10);
+  const settings = new Resource(() => api.settings.get());
 
   const d = $derived(source.data);
   const mirroring = $derived(d?.state === "mirroring");
   const running = $derived(!!d?.running_sync_id);
   const editable = $derived(mirroring && !running);
+  const redirectsOn = $derived(
+    Boolean(settings.data?.groups.find((g) => g.id === "nexus_redirects")?.settings.find((s) => s.key === "nexus.redirects")?.value),
+  );
 
   function reloadAll() {
     source.reload();
@@ -239,6 +244,7 @@
     if (!r.supported) return { text: r.reason || "This server cannot copy it." };
     if (r.type === "proxy") return { text: r.remote_url };
     if (!isGroup(r)) return { text: "" };
+    if (!mirroring) return { text: r.target_members.length ? `Reads ${someNames(r.target_members)}` : "" };
     const changed = nexusChange(r);
     if (changed && picked.has(r.name)) return { text: changed, warn: true };
     if (!r.members_known) {
@@ -255,8 +261,8 @@
   /** The state of a row after a save, or null for a row that is not copied. */
   function stateOf(r: NexusSourceRepo): { word: string; tone: Tone; title: string } | null {
     if (r.target && r.switch_over) return { word: "Switched over", tone: "success", title: `Uploads go to ${r.target} on this server.` };
-    if (r.target && !(r.supported && picked.has(r.name))) return { word: "Stops copying", tone: "warning", title: `Saving stops copying it. ${r.target} keeps its files.` };
-    if (r.target && isGroup(r) && !same(groupMembers(r), r.target_members))
+    if (mirroring && r.target && !(r.supported && picked.has(r.name))) return { word: "Stops copying", tone: "warning", title: `Saving stops copying it. ${r.target} keeps its files.` };
+    if (mirroring && r.target && isGroup(r) && !same(groupMembers(r), r.target_members))
       return { word: "Members change", tone: "warning", title: `Saving sets the members of ${r.target}.` };
     if (r.target && copiesFiles(r) && r.offline)
       return { word: "Offline in Nexus", tone: "neutral", title: `Syncs skip it while Nexus has it offline. Switch it over to take uploads in ${r.target}.` };
@@ -380,10 +386,17 @@
   type Conn = { base_url: string; username: string; password: string };
   let draft = $state<Draft<Conn> | null>(null);
   let inited = false;
+  let wasMirroring = false;
   $effect(() => {
     const data = source.data;
     if (!data) return;
     untrack(() => {
+      if (wasMirroring && data.state === "cut_over") {
+        toast.success(`Switched over from ${data.name}`, {
+          description: "Every repository now runs on this server, and the saved Nexus password has been deleted.",
+        });
+      }
+      wasMirroring = data.state === "mirroring";
       if (!inited || !dirty || data.running_sync_id) initPicks(data);
       inited = true;
       if (!draft || draft.count === 0) draft = new Draft({ base_url: data.base_url, username: "", password: "" });
@@ -627,14 +640,17 @@
     },
     error: "",
   };
+  const hasRowActions = $derived(
+    mirroring || all.some((r) => copiesFiles(r) && (r.rehearsals.length > 0 || r.moving.length > 0)),
+  );
   const repoColumns = $derived<Column[]>([
     { label: "Nexus repository", grow: true },
     { label: "Kind", hideOnPhone: true },
     { label: "State" },
     { label: "Name here" },
-    { label: "Who can download", hideOnPhone: true },
+    ...(mirroring ? [{ label: "Who can download", hideOnPhone: true }] : []),
     ...(hasChoice ? [{ label: choiceLabel, hideOnPhone: true }] : []),
-    { label: "", srLabel: "Actions", align: "right" },
+    ...(hasRowActions ? [{ label: "", srLabel: "Actions", align: "right" as const }] : []),
   ]);
 </script>
 
@@ -716,9 +732,11 @@
       {/if}
     {/if}
   </Cell>
-  <Cell hideOnPhone>
-    {#if editable && o && isNew(r)}{@render who(r, o)}{/if}
-  </Cell>
+  {#if mirroring}
+    <Cell hideOnPhone>
+      {#if editable && o && isNew(r)}{@render who(r, o)}{/if}
+    </Cell>
+  {/if}
   {#if hasChoice}
     {@const q = choiceOf(r)}
     <Cell hideOnPhone>
@@ -737,45 +755,47 @@
       {/if}
     </Cell>
   {/if}
-  <Cell actions>
-    {#if copiesFiles(r) && !removed.includes(r) && ((mirroring && !r.switch_over) || r.rehearsals.length > 0 || r.moving.length > 0)}
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger class={buttonVariants({ variant: "ghost", size: "icon-sm" })} aria-label="Actions for {r.target}"><EllipsisIcon /></DropdownMenu.Trigger>
-        <DropdownMenu.Content align="end" class="min-w-56">
-          {#if mirroring && !r.switch_over}
-            <DropdownMenu.Item disabled={running || !!r.merge_id} onSelect={() => ask({ kind: "switch", r })}>Switch over{running ? " (when the sync ends)" : ""}</DropdownMenu.Item>
-            {#if r.rehearsals.length === 0}
-              <DropdownMenu.Item onSelect={() => ask({ kind: "rehearse", r })}>Rehearse publishing</DropdownMenu.Item>
+  {#if hasRowActions}
+    <Cell actions>
+      {#if copiesFiles(r) && !removed.includes(r) && ((mirroring && !r.switch_over) || r.rehearsals.length > 0 || r.moving.length > 0)}
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger class={buttonVariants({ variant: "ghost", size: "icon-sm" })} aria-label="Actions for {r.target}"><EllipsisIcon /></DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end" class="min-w-56">
+            {#if mirroring && !r.switch_over}
+              <DropdownMenu.Item disabled={running || !!r.merge_id} onSelect={() => ask({ kind: "switch", r })}>Switch over{running ? " (when the sync ends)" : ""}</DropdownMenu.Item>
+              {#if r.rehearsals.length === 0}
+                <DropdownMenu.Item onSelect={() => ask({ kind: "rehearse", r })}>Rehearse publishing</DropdownMenu.Item>
+              {/if}
+              {#if r.moving.length === 0}
+                <DropdownMenu.Item onSelect={() => askMove(r)}>Move it project by project</DropdownMenu.Item>
+              {/if}
             {/if}
-            {#if r.moving.length === 0}
-              <DropdownMenu.Item onSelect={() => askMove(r)}>Move it project by project</DropdownMenu.Item>
-            {/if}
-          {/if}
-          {#each r.moving as mv (mv)}
-            <DropdownMenu.Separator />
-            <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">Projects move to {mv}</DropdownMenu.Label>
-            <DropdownMenu.Item onSelect={() => navigate(repoPath(mv))}>Open it</DropdownMenu.Item>
-            {#if !canMerge}
-              <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">A merge needs All repositories too</DropdownMenu.Label>
-            {:else if r.merge_id}
-              <DropdownMenu.Item onSelect={() => navigate(`/settings/nexus/merges/${r.merge_id}`)}>Open the merge</DropdownMenu.Item>
-            {:else}
-              <DropdownMenu.Item onSelect={() => navigate("/settings/nexus/merge", { query: { from: mv, into: r.target } })}>Merge into {r.target}…</DropdownMenu.Item>
-            {/if}
-          {/each}
-          {#each r.rehearsals as reh (reh)}
-            <DropdownMenu.Separator />
-            <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">Rehearsal: {reh}</DropdownMenu.Label>
-            <DropdownMenu.Item onSelect={() => navigate(repoPath(reh))}>Open it</DropdownMenu.Item>
-            <DropdownMenu.Item variant="destructive" onSelect={() => ask({ kind: "empty", r, reh })}>Empty it</DropdownMenu.Item>
-            {#if auth.can("repositories.all")}
-              <DropdownMenu.Item variant="destructive" onSelect={() => ask({ kind: "delete", r, reh })}>Delete it</DropdownMenu.Item>
-            {/if}
-          {/each}
-        </DropdownMenu.Content>
-      </DropdownMenu.Root>
-    {/if}
-  </Cell>
+            {#each r.moving as mv (mv)}
+              <DropdownMenu.Separator />
+              <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">Projects move to {mv}</DropdownMenu.Label>
+              <DropdownMenu.Item onSelect={() => navigate(repoPath(mv))}>Open it</DropdownMenu.Item>
+              {#if !canMerge}
+                <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">A merge needs All repositories too</DropdownMenu.Label>
+              {:else if r.merge_id}
+                <DropdownMenu.Item onSelect={() => navigate(`/settings/nexus/merges/${r.merge_id}`)}>Open the merge</DropdownMenu.Item>
+              {:else}
+                <DropdownMenu.Item onSelect={() => navigate("/settings/nexus/merge", { query: { from: mv, into: r.target } })}>Merge into {r.target}…</DropdownMenu.Item>
+              {/if}
+            {/each}
+            {#each r.rehearsals as reh (reh)}
+              <DropdownMenu.Separator />
+              <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">Rehearsal: {reh}</DropdownMenu.Label>
+              <DropdownMenu.Item onSelect={() => navigate(repoPath(reh))}>Open it</DropdownMenu.Item>
+              <DropdownMenu.Item variant="destructive" onSelect={() => ask({ kind: "empty", r, reh })}>Empty it</DropdownMenu.Item>
+              {#if auth.can("repositories.all")}
+                <DropdownMenu.Item variant="destructive" onSelect={() => ask({ kind: "delete", r, reh })}>Delete it</DropdownMenu.Item>
+              {/if}
+            {/each}
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      {/if}
+    </Cell>
+  {/if}
 {/snippet}
 
 {#snippet repoFooter()}
@@ -828,9 +848,43 @@
 
   {#if actionError}<div class="mb-6"><ErrorState inline error="The sync did not start: {actionError}" /></div>{/if}
 
+  {#if !mirroring}
+    <div class="mb-8 flex items-start gap-4 rounded-lg border border-success/30 bg-success/8 p-5">
+      <CircleCheckIcon class="mt-0.5 size-6 shrink-0 text-success" />
+      <div class="min-w-0 space-y-2">
+        <h2 class="text-base font-medium text-foreground">Switched over from {d.name}</h2>
+        <p class="text-sm text-pretty text-muted-foreground">
+          All {count(d.repo_count, "repository", "repositories")} now run independently on this server and take uploads here. The saved Nexus password has been deleted.
+        </p>
+        {#if d.cutover_failed > 0}
+          <p class="text-sm text-pretty text-warning">
+            {count(d.cutover_failed, "file", "files")} failed in the final sync and {d.cutover_failed === 1 ? "is" : "are"} not on this server.
+            <a class={link} href={href(path, { sync: String(d.cutover_sync_id) })}>Show {d.cutover_failed === 1 ? "it" : "them"}</a>
+          </p>
+        {/if}
+        {#if settings.data}
+          <p class="text-sm text-pretty text-muted-foreground">
+            {#if redirectsOn}
+              Nexus URL redirects are on: builds still downloading from <code class="font-mono text-xs">/repository/&lt;name&gt;/…</code> keep working.
+              <a class={link} href={href("/settings/nexus")}>Manage redirects</a>
+            {:else}
+              Still have builds downloading from <code class="font-mono text-xs">/repository/&lt;name&gt;/…</code>?
+              <a class={link} href={href("/settings/nexus")}>Turn on Nexus URL redirects</a> to keep serving those downloads indefinitely while clients update.
+            {/if}
+          </p>
+        {/if}
+        <p class="text-meta text-pretty text-muted-foreground">
+          You can keep this page for its sync history or delete it whenever you are ready — your repositories and redirects are unaffected.
+        </p>
+      </div>
+    </div>
+  {/if}
+
   <Section
-    title="Repositories to copy"
-    description="Repositories and proxies are set up first, then the groups that read them. Picking a group picks its members."
+    title={mirroring ? "Repositories to copy" : "Switched-over repositories"}
+    description={mirroring
+      ? "Repositories and proxies are set up first, then the groups that read them. Picking a group picks its members."
+      : "These repositories now run independently on this server."}
     footer={mirroring ? repoFooter : undefined}
   >
     {#if d.nexus_error}
@@ -942,12 +996,6 @@
       <p class="mb-4 text-meta text-muted-foreground">
         This server checks Nexus for new files every {formatEvery(d.sync_interval)}.
         <a class={link} href={href("/settings/general")}>Change the interval</a>
-      </p>
-    {/if}
-    {#if !mirroring && d.cutover_failed > 0}
-      <p class="mb-4 text-meta text-muted-foreground">
-        {formatCount(d.cutover_failed)} files failed in the final sync and are not on this server.
-        <a class={link} href={href(path, { sync: String(d.cutover_sync_id) })}>Show them</a>
       </p>
     {/if}
     <ItemList source={syncs} caption="Syncs" key={(s) => s.id} href={syncHref} selected={(s) => s.id === shown}>
