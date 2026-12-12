@@ -97,7 +97,7 @@
         kind: "alias",
         badge: "Redirect",
         tone: "info",
-        detail: d.canonical.url ? `308 → ${d.canonical.url}` : "308 redirect to canonical address",
+        detail: d.canonical.url ? `Redirects to ${d.canonical.url}` : "Redirects to canonical address",
       });
     }
     for (const r of d.repos) {
@@ -107,7 +107,7 @@
         kind: "repo",
         badge: "Repository",
         tone: "neutral",
-        detail: `Serves ${r.repo} at /`,
+        detail: `Serves ${r.repo}`,
         format: r.format,
         href: href(repoSettingsPath(r.repo)),
         linkLabel: r.repo,
@@ -239,7 +239,7 @@
   const linkClass = "rounded-sm text-link underline-offset-4 hover:underline";
 </script>
 
-<PageHeader title="Domains" description="Every hostname this server answers for: its canonical address, redirect aliases, repository domains and service hosts." />
+<PageHeader title="Domains" description="Your server's primary address, redirect domains, repository domains, and service hosts." />
 
 {#if settings.loading && !settings.data}
   <Loading rows={6} />
@@ -247,7 +247,7 @@
   <ErrorState error={settings.error} onRetry={settings.reload} />
 {:else}
   {#if canGeneral}
-    <Section title="All domains" description="Every active hostname across the server and where requests to it go.">
+    <Section title="All domains" description="Every active domain on this server and what it serves.">
       <ItemList source={mapSource} caption="All domains" key={(r) => r.key}>
         {#snippet leading(r)}
           {#if r.format}
@@ -269,7 +269,7 @@
           {/if}
         {/snippet}
         {#snippet empty()}
-          <CompactEmpty icon={GlobeIcon} text="No canonical address set yet. Set the canonical address below to lock the server to its hostnames." />
+          <CompactEmpty icon={GlobeIcon} text="No canonical address set yet. Set one below to lock the server to its domains." />
         {/snippet}
       </ItemList>
     </Section>
@@ -282,7 +282,7 @@
           sections={[
             {
               title: "Canonical address",
-              description: "The primary address people and clients use. Sign-in cookies, passkeys, SSO callbacks and redirect aliases all target this origin.",
+              description: "The primary address people and package managers use to reach this server.",
               keys: ["base_url"],
             },
           ]}
@@ -300,7 +300,7 @@
     {#if aliasesSetting}
       <Section
         title="Redirect aliases"
-        description="Additional hostnames that permanently redirect (308) GET and HEAD requests to the canonical address, preserving path and query. Write requests answer 405."
+        description="Secondary domains that permanently redirect visitors and downloads to your canonical address, keeping the rest of the URL intact. Publishing is disabled on redirect domains."
       >
         {#snippet actions()}
           {#if aliasesSetting.locked}
@@ -312,7 +312,7 @@
         <ItemList source={aliasSource} caption="Redirect aliases" key={(a) => a}>
           {#snippet leading()}<ArrowRightIcon class="size-5 text-muted-foreground" />{/snippet}
           {#snippet title(a)}<span class="font-mono text-sm">{a}</span>{/snippet}
-          {#snippet meta()}308 → {baseURLValue || "canonical address"}{/snippet}
+          {#snippet meta()}Redirects to {baseURLValue || "the canonical address"}{/snippet}
           {#snippet trailing(a)}
             {#if !aliasesSetting.locked}
               <Button
@@ -330,7 +330,7 @@
             <CompactEmpty
               icon={ArrowRightIcon}
               text={baseURLValue
-                ? "None yet. Add secondary hostnames (for example an alternate TLD or an old domain) to redirect downloads and browsers to the canonical address."
+                ? "None yet. Add alternate or old domains to forward visitors and downloads to your canonical address."
                 : "Set the canonical address above before adding redirect aliases."}
             >
               {#if canEditAliases}
@@ -345,7 +345,7 @@
     {#if repoDomainsSetting}
       <Section
         title="Repository domains"
-        description="Hostnames that serve one repository's files directly at their root, for downloads only. You can also manage each repository's domains on its Overview tab."
+        description="Custom domains that serve a single repository's files directly for downloads. You can also manage these on each repository's Overview tab."
       >
         {#snippet actions()}
           {#if repoDomainsSetting.locked}
@@ -359,7 +359,7 @@
             {#if r.format}<FormatIcon format={r.format} class="size-5" />{:else}<GlobeIcon class="size-5 text-muted-foreground" />{/if}
           {/snippet}
           {#snippet title(r)}<span class="font-mono text-sm">{r.host}</span>{/snippet}
-          {#snippet meta(r)}Serves <a class={linkClass} href={href(repoSettingsPath(r.repo))}>{r.repo}</a> at /{/snippet}
+          {#snippet meta(r)}Serves <a class={linkClass} href={href(repoSettingsPath(r.repo))}>{r.repo}</a>{/snippet}
           {#snippet trailing(r)}
             {#if canEditRepos}
               <Button
@@ -374,7 +374,7 @@
             {/if}
           {/snippet}
           {#snippet empty()}
-            <CompactEmpty icon={GlobeIcon} text="None yet. Map a hostname such as updater.example.com to serve a repository's files at its root.">
+            <CompactEmpty icon={GlobeIcon} text="None yet. Point a domain like updater.example.com directly at a repository's files.">
               {#if canEditRepos}
                 <Button size="sm" variant="outline" onclick={startAddRepo}><PlusIcon />Add repository domain</Button>
               {/if}
@@ -400,12 +400,12 @@
 <ShortFormDialog
   bind:open={addAliasOpen}
   title="Add a redirect alias"
-  description="Point the hostname at this server first. GET and HEAD requests will receive a 308 redirect to {baseURLValue}."
+  description="Point the domain at this server first. Visitors and downloads will be permanently redirected to {baseURLValue}."
   submitLabel="Add alias"
   canSubmit={!!aliasHost.trim()}
   onSubmit={addAlias}
 >
-  <FormField label="Hostname" for="{fid}-alias" hint="A hostname without scheme or port, for example packages.example.org.">
+  <FormField label="Domain" for="{fid}-alias" hint="Domain name only, without https:// (for example packages.example.org).">
     <Input id="{fid}-alias" bind:value={aliasHost} placeholder="packages.example.org" autocomplete="off" spellcheck={false} />
   </FormField>
 </ShortFormDialog>
@@ -422,12 +422,12 @@
 <ShortFormDialog
   bind:open={addRepoOpen}
   title="Add a repository domain"
-  description="Point the hostname at this server first. Requests to it serve the chosen repository's files at /, read-only."
+  description="Point the domain at this server first. Visitors and clients can download files from the chosen repository directly at this domain."
   submitLabel="Add repository domain"
   canSubmit={!!repoDomainHost.trim() && !!repoDomainTarget.trim()}
   onSubmit={addRepoDomain}
 >
-  <FormField label="Hostname" for="{fid}-repo-host" hint="A hostname without scheme or port, for example updater.example.com.">
+  <FormField label="Domain" for="{fid}-repo-host" hint="Domain name only, without https:// (for example updater.example.com).">
     <Input id="{fid}-repo-host" bind:value={repoDomainHost} placeholder="updater.example.com" autocomplete="off" spellcheck={false} />
   </FormField>
   <FormField label="Repository" for="{fid}-repo-target">

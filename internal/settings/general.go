@@ -36,8 +36,8 @@ func Lower(v any) any { return strings.ToLower(strings.TrimSpace(v.(string))) }
 // The settings of the group "general" that the kernel reads. The core module registers the
 // group (General).
 var (
-	BaseURL = String(&Def{Key: "base_url", Empty: "The address of the first sign-in", Label: "Public base URL", Dev: "http://localhost:8080",
-		Help:      "Clients reach this server at this URL, for example https://repo.example.com. The UI uses it in client snippets. The server sets it to the address of the first sign-in of an administrator (not a localhost address); change it if clients reach the server at another address.",
+	BaseURL = String(&Def{Key: "base_url", Empty: "Detected on first sign-in", Label: "Public base URL", Dev: "http://localhost:8080",
+		Help:      "Used in repository setup snippets, sign-in, SSO callbacks, and redirects (for example https://packages.example.com).",
 		Normalize: func(v any) any { return strings.TrimRight(strings.TrimSpace(v.(string)), "/") },
 		Validate:  HTTPURL})
 	LogLevel = String(&Def{Key: "log.level", Default: "info", Label: "Log level",
@@ -72,10 +72,10 @@ var (
 	ServerLogo = Image(&Def{Key: "server_logo", Label: "Logo", Validate: validLogo,
 		Help: "A PNG, JPEG or WebP image of at most 256 KiB and 512 pixels on its long side, shown before the server name."})
 	RepoDomains = List(&Def{Key: "repo_domains", Label: "Repository domains",
-		Help:      "Domains that each serve the files of one repository at their root, each as <domain>=<repository>, for example updater.example.com=releases. A domain only reads: GET and HEAD, with the same access as the repository's own address. Point the domain at this server first (DNS and the reverse proxy). Docker repositories cannot have one.",
+		Help:      "Custom domains that serve a single repository's files directly for downloads, written as <domain>=<repository> (for example updater.example.com=releases). Point the domain at this server first. Docker repositories are not supported.",
 		Normalize: normalizeDomains, Validate: validDomains})
 	AliasDomains = List(&Def{Key: "alias_domains", Label: "Redirect domains",
-		Help:      "Additional domains (for example repo.example.org) that permanently redirect (308) GET and HEAD requests to the public base URL, keeping the path and query string. Point the domain at this server first.",
+		Help:      "Secondary domains (for example packages.example.org) that permanently redirect visitors and downloads to the canonical address, keeping the rest of the URL intact. Point the domain at this server first.",
 		Normalize: normalizeHostList, Validate: validHostList})
 )
 

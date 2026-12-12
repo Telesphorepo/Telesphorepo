@@ -21,7 +21,7 @@ var Redirects = settings.Bool(&settings.Def{
 	Key:     "nexus.redirects",
 	Default: "false",
 	Label:   "Serve Nexus download URLs",
-	Help:    "After migrating from Nexus, rewrite /repository/<name>/... download requests to the matching repository (or repository redirect) here so builds that have not updated their URLs keep working indefinitely. Read-only (GET and HEAD); publishing always uses this server's own addresses.",
+	Help:    "Keep legacy Nexus /repository/<name>/... download links working after migration by serving them from the matching repository here. Downloads only; publishing always uses this server's own addresses.",
 })
 
 // redirectRoute handles /repository/... on the server's own host.

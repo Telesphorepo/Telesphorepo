@@ -73,7 +73,7 @@
 </script>
 
 {#if setting && eligible}
-  <Section title="Domains" description="Domains that serve the files of {repo.name} at their root, for downloads only. Point the domain at this server first.">
+  <Section title="Domains" description="Custom domains that serve {repo.name}'s files directly for downloads. Point the domain at this server first.">
     {#snippet actions()}
       {#if setting.locked}
         <StatusBadge title="The environment variable {setting.env} sets the domains. Remove it to change them here.">Set by {setting.env}</StatusBadge>
@@ -98,7 +98,7 @@
         {/if}
       {/snippet}
       {#snippet empty()}
-        <CompactEmpty icon={GlobeIcon} text="None yet. A domain such as updater.example.com can serve this repository's files at its root.">
+        <CompactEmpty icon={GlobeIcon} text="None yet. Point a domain like updater.example.com directly at this repository's files.">
           {#if canEdit}<Button size="sm" variant="outline" onclick={startAdd}><PlusIcon />Add domain</Button>{/if}
         </CompactEmpty>
       {/snippet}
@@ -107,7 +107,7 @@
 {/if}
 
 <ShortFormDialog bind:open={addOpen} title="Add a domain to {repo.name}" submitLabel="Add domain" canSubmit={!!domain.trim()} onSubmit={add}>
-  <FormField label="Domain" for="repo-domain" hint="A domain that points at this server, such as updater.example.com.">
+  <FormField label="Domain" for="repo-domain" hint="Domain name only, without https:// (for example updater.example.com).">
     <Input id="repo-domain" bind:value={domain} autocomplete="off" spellcheck={false} />
   </FormField>
 </ShortFormDialog>
