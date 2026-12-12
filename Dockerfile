@@ -4,7 +4,7 @@
 # plain build sets them to the host, so it builds for the host.
 
 # Node of .node-version (the two stages below run Vite and Wrangler with it).
-FROM --platform=$BUILDPLATFORM node:26.13.1-alpine3.24 AS node
+FROM --platform=$BUILDPLATFORM node:26.15.0-alpine3.24 AS node
 
 # The UI is platform independent: build it once on the build platform.
 FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine AS web
@@ -17,7 +17,7 @@ COPY web/ ./
 RUN bun run build
 
 # Go cross-compiles, so this stage runs on the build platform and never under QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24 AS build
 ARG VERSION=dev
 ARG TARGETOS
 ARG TARGETARCH
