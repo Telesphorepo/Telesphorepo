@@ -148,8 +148,9 @@ the username like failed passwords); the server permissions; the repo and `acces
 On a `Write` route a password or a read token goes on to the repo step, so its answer is that
 publishing needs a publish session. A format read of a repo that not everyone reads sets
 `Cache-Control: private` before the handler runs, so no shared cache such as a CDN keeps any
-answer of it. From the first step on, the context holds the caller's audit actor with the client
-address.
+answer of it; a public repo's format read carries its cache policy in the context instead
+(`route.Mux.SetCachePolicy`, see **Read path**). From the first step on, the context holds the
+caller's audit actor with the client address.
 
 **Access engine.** `access.Engine.Decide` is the one decision of repo access: the middleware, the
 publish-session mint, the group read path and the access report all use it, and "may this caller
@@ -413,7 +414,9 @@ empty server name). A setting whose empty value means something states it there.
 
 **Groups.** Each module owns its settings groups and registers them with `Extender.Settings`; the
 `settings` package holds no feature rules and declares the core groups (`general`, `domains`,
-`sessions`, `storage_limits`, `tls` in `internal/settings/general.go`). Every `settings.Group`
+`sessions`, `storage_limits`, `tls` in `internal/settings/general.go`). Keys that the kernel's
+wiring reads live in a kernel package and their module registers them: `storage` (module
+`storage`), `cachecontrol` (module `cache`, group `cache` on General). Every `settings.Group`
 names the server permission that reads and edits all its keys, the UI page (`Page`) that owns it
 (`""` for `General`), its definitions (`settings.Def`, with defaults and per-key validation) and
 owner hooks:
@@ -717,7 +720,8 @@ Shapes and status details are in the handlers.
   needs it again (the same holds for a Nexus source). What reaches beyond the repo needs a server
   permission, not `repo.settings`: changing a proxy's remote address (All repositories: the
   server fetches it and serves the answer) and a repo field with `repos.Field.Perm` (the
-  `signing_key`: Manage signing keys). A group has 1 to 50 members of its own format; adding a
+  `signing_key`: Manage signing keys); the field `cache` sets only the repo's own cache times, so
+  `repo.settings` is enough for it. A group has 1 to 50 members of its own format; adding a
   member needs `repo.settings` on it, since the group's networks then read it. `PATCH /api/repos`
   refuses to make public a repo that has allowed networks. `POST /api/repos/delete` checks every
   repo and its operation, gives every repo its `delete` operation in one transaction, answers 202,
@@ -1419,7 +1423,15 @@ except for `text/plain`). With S3 and `s3.redirect`, a GET is a 302 to a presign
 the content type and disposition from the asset row, so each path of a shared blob keeps its own.
 HEAD, merged files and a GET with `If-Modified-Since` stream instead: the store would judge by the
 blob's date and could answer 304 to a changed file. Format reads of a repo not everyone reads carry
-`Cache-Control: private` (see **Route policy**).
+`Cache-Control: private` (see **Route policy**). A stored file of a public repo (its 200, 206, 304
+and HEAD) carries `public` with the times of the class of its path, the one the edge uses
+(`format.EdgeSpec.ClassOf`), in `internal/cachecontrol`: the settings `cache.*` (General), with
+the repo field `cache` over them, so a server with few readers can keep a warm stale copy for
+days while another repo wants every change at once. It never says `immutable`: a path no replace
+can change can still be deleted and uploaded again, and no one can purge a browser's or another
+CDN's copy, so `cache.fixed` bounds how long such a copy is wrong. Rendered documents (npm, PyPI,
+NuGet and cargo vary by `Accept`, which Cloudflare's cache ignores), merged files, proxy live
+streams, errors and the 302 (`no-store`) carry none.
 
 **Resumable uploads (`Uploads`).** Only the publish session that started an upload continues it (a
 core bearer token counts as the publish session of its scope). It finishes with the SHA-256 of the
@@ -1626,7 +1638,9 @@ the base URL host.
 - **Consistency before latency.** A path that can change (Maven metadata and snapshots, Debian
   `dists/` outside `by-hash/`, Docker tags, a raw path under `allow`) has its pointer in the home
   bucket only, so every region reads the same version. An immutable path has a pointer and a blob
-  in every region.
+  in every region. A changeable path of a public repo is the one exception: the Worker answers
+  from its copy for `cache.fresh`, the time the server's `Cache-Control` already gives every
+  other cache (see **What the Worker answers**).
 - **Warm everywhere from the first request.** The server writes every pointer, and the copy Worker
   copies every blob, when the file is stored, not after a first miss.
 
@@ -1642,7 +1656,7 @@ regional blobs.
 **Objects.** The server and the Worker talk only through JSON objects under
 `[s3.prefix/]edge/v1/`, defined in `internal/edge/objects.go` and read in `edge/src/`: `config.json`
 (mode, `requires`, `access_ttl`, the public key for core bearers, formats, buckets and readiness,
-repo domains, `pointer_cache`); `bucket.json` in every bucket (the bucket names itself, so the
+repo domains, `pointer_cache`, the cache times `cache`); `bucket.json` in every bucket (the bucket names itself, so the
 Worker detects a binding to another bucket; a region is ready only after it lands); pointers
 `p/<repo id>/<sha256 of path>` (hashed so a 1024-byte path fits R2's key limit; `{pending}` while a
 write runs); access objects `a/repo/`, `a/user/`, `a/token/`, `a/device/`; the Worker's `seen/` and
@@ -1651,10 +1665,11 @@ secret); `copy/` multipart state, so a retried copy resumes.
 
 The repo object carries `private` (`access.Engine.Private`) and `guarded` (`access.Engine.Guarded`:
 allowed networks make anonymous reads depend on the address, so they go to the server; a group is
-`guarded` when any member is). A redirect name points to its repo; a redirect to a redirect goes to
-the server. `repos.id` is `AUTOINCREMENT`, so a deleted repo's ID never returns, and the Worker
-checks a pointer's `repo` against the repo object's `id`; user and device IDs are reused, so a repo
-delete marks every user object.
+`guarded` when any member is), and `cache`, the times of the repo field `cache` (only those it
+sets, in seconds; none: the server's). A redirect name points to its repo; a redirect to a
+redirect goes to the server. `repos.id` is `AUTOINCREMENT`, so a deleted repo's ID never returns,
+and the Worker checks a pointer's `repo` against the repo object's `id`; user and device IDs are
+reused, so a repo delete marks every user object.
 
 **Formats.** A format opts in with `format.Spec.Edge`: a shape (`standard`, `oci`, `pacman`, whose
 path map in `edge/src/shapes.ts` follows `arch.ServedPath`) and `Immutable`/`Mutable` globs. A path
@@ -1790,6 +1805,17 @@ member is `guarded`. The Worker walks members in order: skips one the caller may
 the bearer's scopes, as `Principal.InGroup`), serves the first with a pointer, skips a hosted member
 without one, and passes at a pending pointer or a proxy member without one.
 
+A GET of a changeable path of a public, non-group repo also goes through the Worker's copy, kept
+in the Cache API by host, repo id and path and expiring by its own clock (`x-edge-expires`, as
+the pointer cache), with the times of the repo object's `cache` over those of `config.json`: a
+copy younger than `fresh` answers; one within `fresh + stale` answers while `ctx.waitUntil` reads
+the pointer and the blob and puts the new copy (or deletes the copy when the pointer is gone);
+otherwise the Worker serves as above and puts the copy when `fresh + stale > 0`. Nothing purges
+it, so a changed or deleted file shows at the edge after `fresh`, on the next read: the bound the
+header gives every other cache, and what keeps a repo with few readers warm. A range or a
+conditional GET uses the copy only when it can answer from it (an `If-None-Match` of its ETag
+gives 304).
+
 Access objects and `config.json` go through isolate memory and the Cache API for `edge.access_ttl`
 (0: read home every request), so a revocation reaches the edge within that time plus the outbox
 write. The Cache API does not work behind Cloudflare Access, so the base URL host must not be
@@ -1822,16 +1848,19 @@ A purge Cloudflare refuses turns the cache off, and until the earlier generation
 remove of an immutable file fails. An import's date change (`Touched`) rewrites a pointer unpurged,
 so a copy can show the earlier `Last-Modified` for up to the TTL.
 
-**The answer** sets what `Reader.ServeAsset` sets on a streamed answer, from the pointer, and
-follows the server on conditional and range requests; a range the server would answer 416 goes to
-the server. `Telesphorepo-Edge: hit; region=<hint>` marks an edge answer. Where the server answers
+**The answer** sets what `Reader.ServeAsset` sets on a streamed answer, from the pointer, with the
+`Cache-Control` the server sends (`private`, or the repo's times for the path's class), and follows the server on conditional
+and range requests; a range the server would answer 416 goes to the server.
+`Telesphorepo-Edge: hit; region=<hint>` marks an edge answer. Where the server answers
 `s3.redirect` with a 302, the edge streams the same bytes with 200.
 
 **Forwarding.** `fetch()` with `redirect: manual` and the body streamed; `x-real-ip` and
 `X-Forwarded-For` are set to the incoming `CF-Connecting-IP`, never a client value (with
 `list:cloudflare` in the trusted proxies the server sees the real client). It drops the hop-by-hop
-headers and `Expect`, so mvn's `Expect: 100-continue` stays on the client's hop. The forward is a
-same-zone fetch of the request URL, so a repo-domain request reaches the server with its own host.
+headers and `Expect`, so mvn's `Expect: 100-continue` stays on the client's hop. It asks with
+`cache: "no-store"`, so Cloudflare's zone cache never keeps a `public` answer of the server. The
+forward is a same-zone fetch of the request URL, so a repo-domain request reaches the server with
+its own host.
 
 **Copies.** An R2 event notification rule on home's `blobs/` feeds the copy queue. The consumer
 acts on current state, not the event: it HEADs the home key, then copies to regions that lack the
@@ -1896,7 +1925,8 @@ the objects under `edge/v1/` and their fields' meaning:
 - **A change**: additive with an old-behavior default needs nothing; a meaning an older Worker
   would get wrong is a new feature, in `requires` or `needs` only while used; renamed keys, moved
   paths or a changed meaning move to `edge/v2/`, where an older Worker finds no `config.json` and
-  passes everything.
+  passes everything. `cache` (in `config.json` and repo objects) is additive: a Worker without
+  `cache-headers` sends no `Cache-Control` and keeps no copy, and the server never requires it.
 - **Outdated.** When the Worker lacks a `requires` feature, a deploy is needed and Settings ›
   Overview shows a notice to those who can open Edge delivery.
 
@@ -1911,7 +1941,7 @@ the local one, so `edge.access_ttl` (at most 5 minutes) is the bound.
 | Change | Reaches the edge | A stale edge can serve meanwhile |
 |---|---|---|
 | Read token deleted or expired; user disabled; grant removed; repo made restricted; device revoked | within `edge.access_ttl` plus the outbox write (a second); 5 minutes plus the TTL after a server crash in that second | that repo to that credential, from a data center that cached the object |
-| File deleted or replaced | at once (pointer deleted or pending, copies purged, before the commit) | nothing |
+| File deleted or replaced | at once (pointer deleted or pending, copies purged, before the commit); a changeable path of a public repo once the first read after `fresh` has fetched it (the Worker's copy, which nothing purges) | nothing; the old bytes of that changeable path until then |
 | Edge turned off | within `edge.access_ttl` | downloads the server would also allow |
 
 **Other rules.**
@@ -2778,7 +2808,7 @@ away and grants `repo.download` only: publishing always needs a publish session.
 - **Add my address.** A browser reaches the server over one family, so `network.probe_hosts` names
   an IPv4-only and an IPv6-only host, and the Access tab asks `whoami` on both.
 - **Edge.** A repo with networks is `guarded`: the Worker passes its anonymous reads to the server,
-  which answers with `Cache-Control: private`.
+  which answers with `Cache-Control: private`, and keeps no copy of them.
 
 ## Signing keys
 
@@ -2953,7 +2983,9 @@ the UI meets the server and the rules that need a reason.
   **Settings model**); a setting that an environment variable sets cannot change there.
 - **Repository settings.** A person sees only the tabs they can open: Overview, Format settings,
   Signing and Remote need `repo.settings`, Access a permission that manages the repository. A
-  rename says the old name keeps working (see **Repository redirects**). Creating a repository
+  rename says the old name keeps working (see **Repository redirects**). Overview's Caching card
+  edits the repo field `cache` in the tab's one draft: an empty time is the server's, which it
+  names only to someone who can read the general settings. Creating a repository
   with a new signing key calls `POST /api/signing-keys`, then `POST /api/repos`; if the second
   call fails, the page deletes the key.
   - *Access* reads `GET /api/repos/{name}/access?admins=1` and applies each change at once. Find
@@ -3154,7 +3186,8 @@ The shared fixtures are in the files the **E2E harness** row of the code map nam
 `BuildServer` change code through `go build -overlay`, so the tree on disk stays as it is.
 `TestEdgeDeployRefusedToken` reaches the real Cloudflare API. There is no Cloudflare test account:
 the owner tests the deploy in production, and no e2e test covers the Worker's serving (local R2
-differs from R2 in what the edge relies on).
+differs from R2 in what the edge relies on), its `Cache-Control` and copies included: the e2e tests
+check the server's header and the `cache` of the objects it writes.
 
 **Zones.** A build tag picks the zone, so a run starts only the containers it needs. The harness
 and client helpers carry the tags of the container zones (`e2e`, `import`, `clients`); the scale
@@ -3304,6 +3337,7 @@ Where each part of the code lives, and the steps to add a module, a repo format 
 | Docker / OCI registry | `internal/docker`; UI in `web/src/modules/docker/` |
 | Telesphorepo CLI and its Docker credential helper | `cmd/telesphorepo` (MIT, its own `LICENSE`; imports no server package; a new format adds a row to `detect.go`) |
 | Signing keys | `internal/signing` |
+| Cache-Control of public files | `internal/cachecontrol` (the header, the settings `cache.*`, the repo field's value), `internal/cache` (module `cache`: the group and the field), wired in `internal/server/server.go`; UI in `web/src/pages/settings/repos/CacheCard.svelte` |
 | Snippets, CI files | `Usage` and `Tools` of the format; `internal/ci/workflow.go` |
 | Audit log, download statistics | `internal/audit`, `internal/stats` (the counters), `internal/activity` (module `audit`: the routes and jobs) |
 | A format | `internal/<format>`, UI in `web/src/modules/<format>/`, e2e in `e2e/<format>*_test.go`. Arch's URL rule is also in the Worker (`pacmanPath` in `edge/src/shapes.ts`) |
