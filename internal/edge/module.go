@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/audit"
+	"github.com/Telesphorepo/Telesphorepo/internal/cachecontrol"
 	"github.com/Telesphorepo/Telesphorepo/internal/edge/dbq"
 	"github.com/Telesphorepo/Telesphorepo/internal/httpx"
 	"github.com/Telesphorepo/Telesphorepo/internal/jobs"
@@ -267,7 +268,8 @@ type view struct {
 	gone     []*bucket // the removed regions whose drain runs: the pre-steps only
 	until    time.Time // modeDrain: the pre-steps run until then; zero while the off switch is not written
 	ttl      time.Duration
-	domains  string // the repo domains that config.json lists (domainsKey)
+	domains  string             // the repo domains that config.json lists (domainsKey)
+	cache    cachecontrol.Times // the cache times that config.json carries
 }
 
 // domainsKey is the repo domains of s (module.Kernel.RepoDomains) as one string: a change of it

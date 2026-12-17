@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/auth"
+	"github.com/Telesphorepo/Telesphorepo/internal/cachecontrol"
 	"github.com/Telesphorepo/Telesphorepo/internal/edge/dbq"
 	"github.com/Telesphorepo/Telesphorepo/internal/perm"
 	"github.com/Telesphorepo/Telesphorepo/internal/repos"
@@ -93,7 +94,8 @@ func (m *mod) repoObjectOf(ctx context.Context, repo *repos.Repo) (any, bool, er
 		return nil, false, err
 	}
 	o := repoObject{ID: repo.ID, Format: repo.Format, Kind: repo.Kind, Anon: repo.AnonymousRead,
-		Private: private, Guarded: m.h.Access.Guarded(repo), Members: []string{}}
+		Private: private, Guarded: m.h.Access.Guarded(repo), Members: []string{},
+		Cache: cacheOf(cachecontrol.Parse(repo.Fields[cachecontrol.Field]))}
 	if repo.Kind == repos.KindGroup {
 		members, err := m.h.Repos.MemberRepos(ctx, repo)
 		if err != nil {

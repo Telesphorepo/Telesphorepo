@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/assets"
+	"github.com/Telesphorepo/Telesphorepo/internal/cachecontrol"
 	"github.com/Telesphorepo/Telesphorepo/internal/format"
 )
 
@@ -85,6 +86,39 @@ type repoObject struct {
 	// EdgeSpec.Paths: [[glob, immutable], ...], the first match decides. An older Worker ignores it
 	// and reads every pointer of the repo from the home bucket, which holds them all.
 	Paths [][]any `json:"paths,omitempty"`
+	// Cache is the repo's override of the cache times of config.json (the repo field cache): only
+	// the times it sets; absent when it sets none.
+	Cache *cacheObject `json:"cache,omitempty"`
+}
+
+// cacheObject is the cache times of the Cache-Control header of a public file
+// (internal/cachecontrol), in seconds: fresh and stale for a path that can change, fixed for an
+// immutable one. config.json carries all three, the server's; a repo object the ones its override
+// sets. An older Worker ignores it and sends no header.
+type cacheObject struct {
+	Fresh *int64 `json:"fresh,omitempty"`
+	Stale *int64 `json:"stale,omitempty"`
+	Fixed *int64 `json:"fixed,omitempty"`
+}
+
+// cacheOf returns the object of the times that o sets; nil when it sets none.
+func cacheOf(o cachecontrol.Override) *cacheObject {
+	if o.Empty() {
+		return nil
+	}
+	sec := func(d *time.Duration) *int64 {
+		if d == nil {
+			return nil
+		}
+		n := cachecontrol.Seconds(*d)
+		return &n
+	}
+	return &cacheObject{Fresh: sec(o.Fresh), Stale: sec(o.Stale), Fixed: sec(o.Fixed)}
+}
+
+// serverCache returns the object of the server's times t: all three.
+func serverCache(t cachecontrol.Times) cacheObject {
+	return *cacheOf(cachecontrol.Override{Fresh: &t.Fresh, Stale: &t.Stale, Fixed: &t.Fixed})
 }
 
 // redirectObject is a/repo/<name> of a redirect: Redirect is the name of its repo. The Worker
@@ -134,6 +168,9 @@ type configObject struct {
 	// PointerCache turns on the Worker's cache of the pointers of immutable paths (purge.go); nil
 	// while the server cannot purge, and an older Worker ignores it.
 	PointerCache *pointerCacheObject `json:"pointer_cache,omitempty"`
+	// Cache is the server's cache times (the settings cache.*): the Worker sends the server's
+	// Cache-Control on a public file, and keeps a copy of a changeable one for fresh + stale.
+	Cache cacheObject `json:"cache"`
 }
 
 // pointerCacheObject is pointer_cache of config.json: the Worker keeps a pointer that serves for

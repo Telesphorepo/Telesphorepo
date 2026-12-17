@@ -206,6 +206,36 @@ func TestEdgePathRules(t *testing.T) {
 		return reflect.DeepEqual(a, [][]any{{"**", true}}) && reflect.DeepEqual(b, [][]any{{"**", false}}), fmt.Sprintf("%v and %v", a, b)
 	})
 
+	// config.json carries the cache times of the settings in seconds, again after they change; a
+	// repo object carries the times that the repo's field cache sets, and no others.
+	objectCache := func(key string) (map[string]int64, string) {
+		b, _ := edgeObject(t, tg, tg.Bucket, key)
+		var o struct {
+			Cache map[string]int64 `json:"cache"`
+		}
+		_ = json.Unmarshal(b, &o)
+		return o.Cache, string(b)
+	}
+	for _, change := range []map[string]any{nil, {"cache.fresh": "5m"}} {
+		if change != nil {
+			s.MustAPI(t, http.MethodPatch, "/api/settings", change, s.Admin(), nil)
+		}
+		times := serverCacheTimes(t, s)
+		want := map[string]int64{"fresh": times.fresh, "stale": times.stale, "fixed": times.fixed}
+		waitEdge(t, fmt.Sprintf("config.json carries the cache times %v", want), func() (bool, string) {
+			c, b := objectCache("config.json")
+			return reflect.DeepEqual(c, want), b
+		})
+	}
+	if c, b := objectCache("a/repo/" + name); c != nil {
+		t.Fatalf("the repo object of a repo without its own cache times carries %v: %s", c, b)
+	}
+	s.MustAPI(t, http.MethodPatch, "/api/repos/"+name, map[string]any{"fields": map[string]any{"cache": map[string]any{"fresh": "0s", "fixed": "1h"}}}, s.Admin(), nil)
+	waitEdge(t, "the repo object carries the repo's cache times", func() (bool, string) {
+		c, b := objectCache("a/repo/" + name)
+		return reflect.DeepEqual(c, map[string]int64{"fresh": 0, "fixed": 3600}), b
+	})
+
 	// A restart with edge delivery on starts the module on its saved state, before the routes.
 	s.Restart(t)
 	var st struct {
