@@ -133,9 +133,11 @@ as at 1M), and every change keeps it.
   migration is plain SQL (`internal/db/migrate.go`), so new fields go in a new table keyed by the
   row they extend, never in an `ALTER TABLE ... ADD COLUMN`.
 - **Tests are e2e only, against real systems.** No unit tests, mocks or fakes: run the real tool
-  or service in a container. A test calls `t.Parallel()`, starts its own server, and never
-  hardcodes a fact the code owns (versions, defaults, registry lists, limits): read it from the
-  server or set it in the test.
+  or service in a container. A test calls `t.Parallel()`, takes a shared server (`SharedServer`,
+  `ServerFor`) and names what it makes with `RandName`; it starts its own (`StartServer`, with a
+  comment that says why) only for what SPEC.md, **Testing**, lists. It never hardcodes a fact
+  the code owns (versions, defaults, registry lists, limits): read it from the server or set it
+  in the test.
 - **A test earns its place in the suite.** It checks behaviour a user or client relies on, or a
   deliberate rule a later change could undo. A test written to chase a bug stays only when it
   pins such a rule; otherwise delete it once the fix is in. Never test a library, the standard

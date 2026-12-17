@@ -3168,8 +3168,31 @@ run (`E2E_IMAGE` names another and skips the build). The engine comes from
   of the same client) are not tested. A behaviour that differs only because the tests run on
   plain HTTP is not tested either: deployments run on HTTPS.
 
-- **Parallel.** Every test calls `t.Parallel()` and starts its own server, so a zone's tests run
-  at once (as many as the host has CPUs).
+- **Parallel.** Every test calls `t.Parallel()`, so a zone's tests run at once (as many as the
+  host has CPUs).
+- **Shared servers.** A test takes a shared server (`SharedServer`; `ServerFor` in
+  `ForEachStorage` and `OnLocalDisk`): one of a pool with the default options, one per 8 parallel
+  tests, started on first use and removed after the run. It names what it makes with `RandName`.
+  Every request of the harness comes from the host's one address, and the failed sign-in limit of
+  an address (`internal/auth/ratelimit.go`) refuses every test of the server after 10 failures or
+  with 10 password checks in flight: hence 8 tests a server. A test starts its own server
+  (`StartServer`, with a comment that says why) when it:
+  - needs options of its own, a restart, a command in the container or the server log as
+    evidence (it holds every test's lines);
+  - changes what every test relies on: a setting (`PATCH /api/settings`), trusted proxies, the
+    store, backups, the edge, Nexus, or the bootstrap admin (permissions, password, sessions,
+    devices, factors), or signs the admin in or takes its codes (three factors serve every test);
+  - checks a list or count of the whole server: all repos, people or admins, the audit or publish
+    log without a filter on its own repo or person, the stats, search, the Docker catalog;
+  - makes a failed attempt: a wrong or old password, an ended or forged token, session, proof,
+    signature or setup code;
+  - enrolls with the device flow (`EnrollDevice`, `StartEnrollment`), which allows an address 10
+    enrollments and then one per 30 s. On a shared server `PublishToken` sets a device up with a
+    setup code instead, and `Challenge` waits out a 429 as the CLI does.
+
+  The harness fails a test that changes a setting, the store, the edge, Nexus or the admin of a
+  shared server, restarts it, runs a command in it or reads its log. A failing test logs the
+  lines of its shared server since it began.
 - **Stores.** A test whose subject is the store runs on `fs` and on SeaweedFS S3
   (`ForEachStorage`, at the same time): each format's byte path, presigned redirects, the blob GC
   and the CLI's uploads. A delete writes rows only, so delete tests run on `fs`. Every other test runs once, on `fs` (`OnLocalDisk`). An import
@@ -3261,11 +3284,11 @@ admin's password gets 401 with the refusal code `session`. Other tests do not re
 checks. `access_test.go` covers repo grants and the effective access report.
 
 **Publishing tests.** Every publish in the suite uses a publish session. `PublishToken` (at the end
-of `harness_test.go`) enrolls a device the real way (the test computes the TOTP codes), approves it
-and mints a session. The harness enrolls 3 TOTP factors per user, so tests never wait 30 s for a
-new step. The CI token exchange runs with the real CI systems in the clients zone
-(`TestCLIJenkins`, `TestCLIGitHubActions`); `cli_server_test.go` covers the server side of the CLI
-in the core zone.
+of `harness_test.go`) enrolls a device the real way (the device flow, approved; a setup code on a
+shared server; the test computes the TOTP codes) and mints a session. The harness enrolls 3 TOTP
+factors per user, so tests never wait 30 s for a new step. The CI token exchange runs with the
+real CI systems in the clients zone (`TestCLIJenkins`, `TestCLIGitHubActions`);
+`cli_server_test.go` covers the server side of the CLI in the core zone.
 
 **Clients zone.** After each run the harness (`cli_harness_test.go`) scans every file of the container
 and its volumes (but the build caches) for `trs_` or `trsu_` secrets of 40 or more characters or
