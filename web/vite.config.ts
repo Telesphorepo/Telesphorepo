@@ -18,9 +18,9 @@ const keep = (): Plugin => ({
 // compressed.
 const textExts = new Set([".html", ".js", ".mjs", ".css", ".svg", ".json", ".webmanifest", ".map", ".txt", ".xml"]);
 
-// precompress writes a .br and a .gz file next to each text file of dist of at least 1 KiB,
-// each only when it is smaller than the file. The server sends them to a client that accepts
-// the coding (web/embed.go).
+// precompress writes a .br and a .gz file next to each text file of dist, each only when it is
+// smaller than the file, index.html included however small: it is compressed once, at build time.
+// The server sends them to a client that accepts the coding (web/embed.go).
 const precompress = (): Plugin => ({
   name: "precompress-dist",
   apply: "build",
@@ -29,7 +29,6 @@ const precompress = (): Plugin => ({
       const file = join("dist", rel);
       if (!textExts.has(extname(file)) || !statSync(file).isFile()) continue;
       const body = readFileSync(file);
-      if (body.length < 1024) continue;
       const br = brotliCompressSync(body, {
         params: {
           [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,

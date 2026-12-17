@@ -111,7 +111,8 @@ func TestNexusRedirects(t *testing.T) {
 	t.Run("old Nexus host alias 308-redirects to canonical", func(t *testing.T) {
 		resp, b := at(nxAlias, http.MethodGet, "/repository/"+pub+"/v1/latest.json", nil)
 		want("GET /repository/ on alias host", resp, b, http.StatusPermanentRedirect)
-		wantLoc := strings.TrimRight(s.URL, "/") + "/repository/" + pub + "/v1/latest.json"
+		// An alias redirects to base_url, which the harness sets to the server's internal URL.
+		wantLoc := strings.TrimRight(s.InternalURL, "/") + "/repository/" + pub + "/v1/latest.json"
 		if loc := resp.Header.Get("Location"); loc != wantLoc {
 			t.Fatalf("GET /repository/ on alias host: Location %q, want %q", loc, wantLoc)
 		}

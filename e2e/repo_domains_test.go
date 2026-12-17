@@ -243,7 +243,8 @@ func TestRepoDomains(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			resp, b := at(alias1+":8080", method, "/raw/"+pub+"/v1/latest.json?v=1", nil)
 			want(method+" on alias", resp, b, http.StatusPermanentRedirect)
-			wantLoc := strings.TrimRight(s.URL, "/") + "/raw/" + pub + "/v1/latest.json?v=1"
+			// An alias redirects to base_url, which the harness sets to the server's internal URL.
+			wantLoc := strings.TrimRight(s.InternalURL, "/") + "/raw/" + pub + "/v1/latest.json?v=1"
 			if loc := resp.Header.Get("Location"); loc != wantLoc {
 				t.Fatalf("%s on alias: Location %q, want %q", method, loc, wantLoc)
 			}
