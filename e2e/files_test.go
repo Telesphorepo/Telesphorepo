@@ -178,7 +178,7 @@ func storedKeys(t *testing.T, opts ServerOpts) []string {
 
 func TestTree(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("tree")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	w, reader := RandName("writer"), RandName("reader")
@@ -323,6 +323,7 @@ func TestDelete(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		opts.DataVolume = NewDataVolume(t)
+		// Its own server: it changes delete.wait and lists the blobs of its data volume.
 		s := StartServer(t, opts)
 		mvn, raw, other := RandName("mvn"), RandName("raw"), RandName("other")
 		s.CreateRepo(t, mvn, "maven", false, nil)
@@ -505,7 +506,7 @@ func countersOf(t *testing.T, s *Server, repo string) repoCounters {
 // uploads, a replace, a file delete and a folder delete.
 func TestRepoCounters(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("raw")
 	s.CreateRepo(t, repo, "raw", false, map[string]any{"overwrite": "allow"})
 	w := RandName("writer")
@@ -559,7 +560,7 @@ func tinyJar(t *testing.T, marker string) []byte {
 
 func TestManualUploadMaven(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("mvn")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	w, reader := RandName("writer"), RandName("reader")
@@ -686,7 +687,7 @@ func TestManualUploadMaven(t *testing.T) {
 
 func TestManualUploadRaw(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo, other := RandName("raw"), RandName("other")
 	s.CreateRepo(t, repo, "raw", false, nil)
 	s.CreateRepo(t, other, "raw", false, nil)
@@ -729,7 +730,7 @@ func TestDebianDeleteAndUpload(t *testing.T) {
 	if !slices.Contains(archs, pkgs.arch) {
 		archs = append(archs, pkgs.arch)
 	}
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("deb")
 	s.CreateRepo(t, repo, "debian", false, map[string]any{"architectures": archs})
 	w, reader := RandName("writer"), RandName("reader")

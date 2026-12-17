@@ -94,6 +94,7 @@ func TestDockerChallengeScheme(t *testing.T) {
 			env[k] = v
 		}
 		opts.Env = env
+		// Its own server: it leaves base_url unset and changes the trusted proxies.
 		s := StartServer(t, opts)
 		u, err := url.Parse(s.URL)
 		if err != nil {
@@ -131,6 +132,7 @@ func TestDockerChallengeScheme(t *testing.T) {
 func TestDockerRegistry(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: it makes a failed sign-in (a token request with a wrong password).
 		s := StartServer(t, opts)
 		host := registryHost(s)
 		priv, pub := RandName("priv"), RandName("pub")
@@ -303,17 +305,18 @@ cd /out && sha256sum -c /sums
 func TestDockerConformance(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("conf")
 		s.CreateRepo(t, repo, "docker", false, nil)
-		s.CreateUser(t, "pusher", "pusher-pass-1234")
-		s.SetPerms(t, repo, "pusher", "repo.download", "repo.publish", "repo.delete")
-		tok := PublishToken(t, s, "pusher", repo)
+		pusher := RandName("pusher")
+		s.CreateUser(t, pusher, "pusher-pass-1234")
+		s.SetPerms(t, repo, pusher, "repo.download", "repo.publish", "repo.delete")
+		tok := PublishToken(t, s, pusher, repo)
 		code, out := RunClient(t, conformanceImage, ClientOpts{NoShell: true, Timeout: 15 * time.Minute, Env: map[string]string{
 			"OCI_ROOT_URL":                "http://" + registryHost(s),
 			"OCI_NAMESPACE":               repo + "/conformance",
 			"OCI_CROSSMOUNT_NAMESPACE":    repo + "/other",
-			"OCI_USERNAME":                "pusher",
+			"OCI_USERNAME":                pusher,
 			"OCI_PASSWORD":                tok,
 			"OCI_TEST_PULL":               "1",
 			"OCI_TEST_PUSH":               "1",
@@ -336,6 +339,7 @@ func TestDockerConformance(t *testing.T) {
 func TestDockerRegistryAPI(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: it reads the catalog of every image of the server.
 		s := StartServer(t, opts)
 		priv, pub, dst := RandName("priv"), RandName("pub"), RandName("dst")
 		s.CreateRepo(t, priv, "docker", false, nil)
@@ -465,6 +469,7 @@ func TestDockerGC(t *testing.T) {
 			vol = NewDataVolume(t)
 			opts.DataVolume = vol
 		}
+		// Its own server: it sets TR_BLOBS_GC_GRACE and changes docker.link_grace.
 		s := StartServer(t, opts)
 		repo := RandName("gc")
 		s.CreateRepo(t, repo, "docker", false, nil)

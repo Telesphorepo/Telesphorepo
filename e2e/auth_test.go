@@ -35,6 +35,7 @@ func wantChallenge(t *testing.T, resp *http.Response) {
 
 func TestAuth(t *testing.T) {
 	t.Parallel()
+	// Its own server: it makes failed sign-ins (wrong passwords, a disabled user's password).
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("auth")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -178,6 +179,7 @@ func TestAuth(t *testing.T) {
 
 func TestAuthRateLimit(t *testing.T) {
 	t.Parallel()
+	// Its own server: it trips the failed sign-in limit of its address.
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("rl")
 	s.CreateRepo(t, repo, "maven", false, nil)

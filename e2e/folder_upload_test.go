@@ -187,7 +187,7 @@ func testPOM(group, artifact, version string) []byte {
 
 func TestFolderUploadMaven(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("mvn")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	w := RandName("writer")
@@ -328,7 +328,7 @@ func (p planJSON) items0Target() string {
 // finishes each one with its size and stores it with the files of the request.
 func TestUploadHeadsAndChunks(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	deb, raw := RandName("deb"), RandName("raw")
 	s.CreateRepo(t, deb, "debian", false, map[string]any{"architectures": []string{"amd64"}})
 	s.CreateRepo(t, raw, "raw", false, nil)

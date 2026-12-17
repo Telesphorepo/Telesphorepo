@@ -50,7 +50,7 @@ func TestCLISetup(t *testing.T) {
 	t.Parallel()
 	c := newCLI(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		app, img := RandName("app"), RandName("img")
 		s.CreateRepo(t, app, "maven", false, nil)
 		s.CreateRepo(t, img, "docker", false, nil)
@@ -161,7 +161,7 @@ func TestCLILogin(t *testing.T) {
 	t.Parallel()
 	c := newCLI(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo, pubRepo := RandName("files"), RandName("files")
 		s.CreateRepo(t, repo, "raw", false, nil)
 		s.CreateRepo(t, pubRepo, "raw", false, nil)

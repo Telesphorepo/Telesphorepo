@@ -31,7 +31,7 @@ func TestDebianVersions(t *testing.T) {
 			"\nMaintainer: E2E <e2e@telesphorepo.test>\nDescription: telesphorepo e2e versions package\n")})
 	}
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("debv")
 		s.CreateRepo(t, repo, "debian", false, map[string]any{"architectures": []string{"amd64", "arm64"}})
 		pub := s.PublishAuth(t, s.AdminUser, repo)

@@ -23,17 +23,18 @@ func TestCLIDocker(t *testing.T) {
 	t.Parallel()
 	c := newCLI(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		host := registryHost(s)
 		own := RandName("own")
 		s.CreateRepo(t, own, "docker", false, nil)
-		s.CreateUser(t, "builder", "builder-pass-1234")
-		s.SetPerms(t, own, "builder", "repo.download", "repo.publish")
+		builder := RandName("builder")
+		s.CreateUser(t, builder, "builder-pass-1234")
+		s.SetPerms(t, own, builder, "repo.download", "repo.publish")
 
 		t.Run("docker", func(t *testing.T) {
 			d := StartDindFile(t, c.bin, cliPath, 0o755, host)
 			out := d.MustExec(t, "setup", fmt.Sprintf("set -e\nln -sf telesphorepo /usr/local/bin/docker-credential-telesphorepo\nmkdir -p /work\ncd /work\ntelesphorepo setup '%s' 2>&1\nls -A /work\n",
-				s.NewSetupCode(t, "builder", own).Link))
+				s.NewSetupCode(t, builder, own).Link))
 			line := `"credHelpers": {"` + host + `": "telesphorepo"}`
 			wantText(t, "setup of a Docker repo", out, line)
 			wantNoText(t, "setup of a Docker repo", out, "telesphorepo.toml")
@@ -45,7 +46,7 @@ func TestCLIDocker(t *testing.T) {
 				DockerScratchImage("/ctx", 1<<20, 3<<20)+fmt.Sprintf("docker build -q -t %[1]s:v1 /ctx\ndocker push %[1]s:v1\ndocker rmi %[1]s:v1\ndocker pull %[1]s:v1\n", img))
 			found := false
 			for _, it := range publishLog(t, s, own) {
-				found = found || (it.Via == "device" && it.Subject == "builder" && it.DeviceID != nil)
+				found = found || (it.Via == "device" && it.Subject == builder && it.DeviceID != nil)
 			}
 			if !found {
 				t.Fatalf("publish log of %s: %+v, want a device session of builder", own, publishLog(t, s, own))
@@ -83,7 +84,7 @@ telesphorepo setup "$E2E_LINK"
 cat telesphorepo.toml
 echo '=== publish ==='
 telesphorepo publish
-`, ClientOpts{Env: map[string]string{"E2E_LINK": s.NewSetupCode(t, "builder", own).Link}})
+`, ClientOpts{Env: map[string]string{"E2E_LINK": s.NewSetupCode(t, builder, own).Link}})
 			wantText(t, "setup of a chart", section(out, "setup"), fmt.Sprintf("repo = %q", own))
 			wantText(t, "publish a chart", section(out, "publish"), "helm push ", "oci://"+host+"/"+own)
 			resp, b := s.Do(t, s.NewRequest(t, http.MethodGet, "/v2/"+own+"/mychart/tags/list", nil), s.AdminBasic())

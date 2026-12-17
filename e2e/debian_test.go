@@ -31,7 +31,7 @@ func TestDebian(t *testing.T) {
 	}
 
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("deb")
 		s.CreateRepo(t, repo, "debian", false, map[string]any{"architectures": archs})
 		writer, writerPass := RandName("writer"), randHex(12)

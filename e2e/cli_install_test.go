@@ -111,7 +111,7 @@ func TestInstall(t *testing.T) {
 	t.Parallel()
 	zeros := strings.Repeat("0", 64)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		installed := "telesphorepo: installed the CLI of " + s.InternalURL + " in /root/.local/bin"
 		// PowerShell runs from its release archive on Debian, without ICU (invariant globalization).
 		pwsh := `mkdir -p /opt/pwsh && curl -fsSL "$PWSH_URL" | tar -xz -C /opt/pwsh && /opt/pwsh/pwsh -NoProfile -NonInteractive -File /e2e/install.ps1`

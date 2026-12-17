@@ -90,7 +90,7 @@ func wellFormed(f descriptorJSON) string {
 // snippets.
 func TestCIWorkflowRoute(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	mvn, raw, prx := RandName("mvn"), RandName("raw"), RandName("prx")
 	s.CreateRepo(t, mvn, "maven", false, nil)
 	s.CreateRepo(t, raw, "raw", false, nil)
@@ -207,7 +207,7 @@ func TestCIWorkflowRoute(t *testing.T) {
 
 func TestDeletePlan(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("mvn")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	ps := s.MintSession(t, s.AdminUser, repo)

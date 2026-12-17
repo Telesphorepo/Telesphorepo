@@ -10,7 +10,7 @@ func TestCLIPyPI(t *testing.T) {
 	t.Parallel()
 	c := newCLI(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("py")
 		s.CreateRepo(t, repo, "pypi", true, nil)
 		dev := RandName("dev")

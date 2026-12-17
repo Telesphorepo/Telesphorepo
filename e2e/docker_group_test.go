@@ -21,7 +21,7 @@ import (
 func TestDockerGroupBearer(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		arch := hostArch()
 		mem, hidden, grp := RandName("gmem"), RandName("ghid"), RandName("grp")
 		s.CreateRepo(t, mem, "docker", false, nil)
@@ -37,7 +37,7 @@ func TestDockerGroupBearer(t *testing.T) {
 		hidClient.pushImage(t, hidden+"/app", "only-hidden", secret)
 		s.CreateGroup(t, grp, "docker", false, []string{hidden, mem})
 
-		const user, pass = "greader", "greader-pass-1234"
+		user, pass := RandName("greader"), "greader-pass-1234"
 		s.CreateUser(t, user, pass)
 		s.SetPerms(t, mem, user, "repo.download")
 		s.SetPerms(t, grp, user, "repo.download")
@@ -293,7 +293,7 @@ func TestDockerGroupFiles(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		rm := telesphorepoRemote(t)
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		arch := hostArch()
 		const image = "app"
 		dir := image + "/"

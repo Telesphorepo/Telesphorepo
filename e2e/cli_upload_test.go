@@ -39,7 +39,7 @@ func TestCLIUpload(t *testing.T) {
 	rpmPkgs := buildRPMPackages(t)
 	bigRPM := goRPM{name: "e2e-bigrpm", version: "1.0", release: "1", arch: "noarch", epoch: -1, payload: int(bigSize)}.bytes(t)
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		raw, deb, arch, rpmRepo := RandName("files"), RandName("apt"), RandName("pacman"), RandName("dnf")
 		s.CreateRepo(t, raw, "raw", false, map[string]any{"overwrite": "allow"})
 		s.CreateRepo(t, deb, "debian", true, nil)

@@ -13,7 +13,7 @@ func TestCLICargo(t *testing.T) {
 	t.Parallel()
 	c := newCLI(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("crates")
 		s.CreateRepo(t, repo, "cargo", false, nil)
 		dev, devPass := RandName("dev"), "dev-pass-1234"

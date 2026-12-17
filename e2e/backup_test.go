@@ -123,6 +123,7 @@ func startBackupServer(t *testing.T, opts ServerOpts) (*Server, string) {
 	bvol := NewDataVolume(t)
 	opts.DataVolume = NewDataVolume(t)
 	opts.Mounts = map[string]string{bvol: "/backups"}
+	// Its own server: it makes and restores backups.
 	s := StartServer(t, opts)
 	var set struct {
 		Groups []struct {
@@ -191,6 +192,7 @@ func runRestore(t *testing.T, bvol, vol, name string) (int, string) {
 // accounts of s, so the harness signs in with what it knows of s.
 func restoredServer(t *testing.T, s *Server, opts ServerOpts) *Server {
 	t.Helper()
+	// Its own server: it starts on a restored data volume.
 	r := StartServer(t, opts)
 	r.AdminUser, r.AdminPass = s.AdminUser, s.AdminPass
 	s.mu.Lock()

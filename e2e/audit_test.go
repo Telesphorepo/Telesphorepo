@@ -64,6 +64,7 @@ func findAudit(entries []auditEntry, action, actor string) *auditEntry {
 
 func TestAudit(t *testing.T) {
 	t.Parallel()
+	// Its own server: it makes failed sign-ins, changes session_ttl and reads the whole audit log.
 	s := StartServer(t, ServerOpts{})
 	repo, other := RandName("audit"), RandName("other")
 	s.CreateRepo(t, repo, "maven", false, nil)

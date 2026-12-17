@@ -86,6 +86,7 @@ func TestBlobDedupeAndGC(t *testing.T) {
 			opts.Env = map[string]string{}
 		}
 		opts.Env["TR_BLOBS_GC_GRACE"] = "1s"
+		// Its own server: it sets TR_BLOBS_GC_GRACE and counts the objects of the store.
 		s := StartServer(t, opts)
 		a, b, m := RandName("dedupe-a"), RandName("dedupe-b"), RandName("dedupe-m")
 		s.CreateRepo(t, a, "raw", false, nil)
@@ -178,6 +179,7 @@ func uploadSession(t *testing.T, s *Server, method, path string, body []byte, au
 // upload route of a distribution finishes the upload of a .deb.
 func TestUploadSessions(t *testing.T) {
 	t.Parallel()
+	// Its own server: it restarts the server and changes publish.session_ttl.
 	s := StartServer(t, ServerOpts{DataVolume: NewDataVolume(t)})
 	raw, mvn := RandName("chunks"), RandName("chunks-mvn")
 	s.CreateRepo(t, raw, "raw", false, nil)
@@ -461,6 +463,7 @@ func TestLargeUploadAndRepoGC(t *testing.T) {
 			opts.DataVolume = NewDataVolume(t)
 		}
 		opts.Env = map[string]string{"TR_BLOBS_GC_GRACE": "1s"}
+		// Its own server: it sets TR_BLOBS_GC_GRACE and lists the objects of the store.
 		s := StartServer(t, opts)
 		repo := RandName("large")
 		s.CreateRepo(t, repo, "raw", false, nil)
@@ -546,7 +549,7 @@ func TestLargeUploadAndRepoGC(t *testing.T) {
 // the artifact's maven-metadata.xml and its existing checksum again without that version.
 func TestMavenMetadataAfterDelete(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("mvn-md")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	md := `<?xml version="1.0" encoding="UTF-8"?>

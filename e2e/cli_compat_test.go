@@ -143,8 +143,9 @@ func TestCLICompat(t *testing.T) {
 	server := buildFutureServer(t, "v0.9.0", compatServerChanges, BuildCLI(t, "v0.9.0", compatServerChanges, nil))
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		opts.Files = append(opts.Files, ServerBinary(server))
+		// Its own server: it runs the server binary of v0.9.0.
 		s := StartServer(t, opts)
-		upgraded := StartServer(t, ServerOpts{}) // the server of this tree, with the CLI archives of its own build
+		upgraded := SharedServer(t) // the server of this tree, with the CLI archives of its own build
 		proxy := RandName("proxy")
 		startCaddy(t, fmt.Sprintf(compatProxyConf, s.Alias, cliArchiveName, upgraded.Alias, RandName("down")), "Caddy proxy", proxy)
 		resp, sums := s.Do(t, s.NewRequest(t, http.MethodGet, "/cli/SHA256SUMS", nil), nil)

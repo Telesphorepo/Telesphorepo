@@ -36,7 +36,7 @@ func TestArch(t *testing.T) {
 	t.Parallel()
 	pkgs := buildArchPackages(t)
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("arch")
 		s.CreateRepo(t, repo, "arch", false, nil)
 		writer, writerPass := RandName("writer"), randHex(12)
@@ -140,7 +140,7 @@ func archWant(t *testing.T, what, out string, subs ...string) {
 func TestArchRules(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("arch")
 		s.CreateRepo(t, repo, "arch", true, nil)
 		auth := s.PublishAuth(t, s.AdminUser, repo)
@@ -258,7 +258,7 @@ func TestArchSigning(t *testing.T) {
 	t.Parallel()
 	pkgs := buildArchPackages(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("arch")
 		s.CreateRepo(t, repo, "arch", true, nil)
 		archMustUpload(t, s, repo, pkgs.anchor10, s.PublishAuth(t, s.AdminUser, repo), "e2e-anchor", "1.0.0-1", "x86_64")

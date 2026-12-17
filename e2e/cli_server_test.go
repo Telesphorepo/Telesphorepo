@@ -76,6 +76,7 @@ func signText(key ed25519.PrivateKey, msg string) string { return b64(ed25519.Si
 func TestSetupCodes(t *testing.T) {
 	t.Parallel()
 	vol := NewDataVolume(t)
+	// Its own server: it restarts the server and edits its database.
 	s := StartServer(t, ServerOpts{DataVolume: vol})
 	repo, img := RandName("app"), RandName("img")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -198,6 +199,7 @@ func TestSetupCodes(t *testing.T) {
 // /api/devices/self); its sessions end and the audit log names the device as the cause.
 func TestDeviceSelfRevoke(t *testing.T) {
 	t.Parallel()
+	// Its own server: it makes failed attempts (a forged signature) and reads every device.revoke event.
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("app")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -251,6 +253,7 @@ func (b bearer) apply(r *http.Request) { r.Header.Set("Authorization", "Bearer "
 // the proof as the Basic password or the Bearer value, and a write does not.
 func TestExchangeSession(t *testing.T) {
 	t.Parallel()
+	// Its own server: it makes failed attempts (forged proofs).
 	s := StartServer(t, ServerOpts{})
 	repo, files := RandName("app"), RandName("files")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -336,7 +339,7 @@ func TestExchangeSession(t *testing.T) {
 // /cli/, and writes its URL and the sums into the install scripts.
 func TestCLIDownloads(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	get := func(path string) (*http.Response, []byte) {
 		t.Helper()
 		return s.Do(t, s.NewRequest(t, http.MethodGet, path, nil), nil)

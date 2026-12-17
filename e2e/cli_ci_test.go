@@ -32,11 +32,11 @@ func TestCLIGitHubActions(t *testing.T) {
 	repository, sha := os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_SHA")
 	c := newCLI(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("ci")
 		s.CreateRepo(t, repo, "maven", false, nil)
 		s.MustAPI(t, http.MethodPost, "/api/publish/trusts", map[string]any{
-			"name": "github", "issuer": gitHubIssuer, "audience": "", "jwks": "",
+			"name": RandName("github"), "issuer": gitHubIssuer, "audience": "", "jwks": "",
 			"claims": map[string][]string{"repository": {repository}},
 			"repos":  []string{repo},
 		}, s.Admin(), nil)

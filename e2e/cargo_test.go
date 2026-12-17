@@ -81,7 +81,7 @@ func parseCargoEntry(t *testing.T, line string) cargoEntry {
 func TestCargo(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo, other := RandName("crates"), RandName("crates2")
 		s.CreateRepo(t, repo, "cargo", false, nil)
 		s.CreateRepo(t, other, "cargo", false, nil)
@@ -236,7 +236,7 @@ cat /tmp/clash.txt
 func TestCargoProxyGroup(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		hosted, proxy, group := RandName("crates"), RandName("crates-io"), RandName("cargo-all")
 		s.CreateRepo(t, hosted, "cargo", false, nil)
 		s.CreateProxy(t, proxy, "cargo", true, map[string]any{"remote_url": "https://index.crates.io/"}, false)

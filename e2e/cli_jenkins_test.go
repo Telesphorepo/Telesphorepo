@@ -277,6 +277,7 @@ func TestCLIJenkins(t *testing.T) {
 	const maven, docker = "releases", "images"
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		opts.Alias = alias
+		// Its own server: Jenkins and the Docker daemon start before it, with its alias.
 		s := StartServer(t, opts)
 		s.CreateRepo(t, maven, "maven", false, nil)
 		s.CreateRepo(t, docker, "docker", false, nil)

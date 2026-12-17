@@ -83,7 +83,7 @@ var assetScript = regexp.MustCompile(`/assets/[^"']+\.js`)
 func TestCompressUI(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 
 		_, index := getEncoded(t, s.URL+"/", "")
 		script := assetScript.Find(index)
@@ -139,7 +139,7 @@ func TestCompressUI(t *testing.T) {
 func TestCompressAPI(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 
 		plainResp, plain := getEncoded(t, s.URL+"/api/formats", "")
 		if ce := plainResp.Header.Get("Content-Encoding"); ce != "" {

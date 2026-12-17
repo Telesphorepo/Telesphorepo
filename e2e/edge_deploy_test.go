@@ -83,6 +83,7 @@ func edgeSetting(t *testing.T, s *Server, key string) (json.RawMessage, bool) {
 func TestEdgeDeploySettings(t *testing.T) {
 	t.Parallel()
 	tg := StartSeaweedFS(t)
+	// Its own server: it runs on S3 and changes the edge settings and repo_domains.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
 	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"edge.home_hint": "weur"}, s.Admin(), nil)
 
@@ -158,6 +159,7 @@ func TestEdgeDeployRefusedToken(t *testing.T) {
 	tg := StartOwnSeaweedFSAt(t, account+".r2.cloudflarestorage.com")
 	// A Worker route names no port, so the deploy needs a base URL without one.
 	alias := RandName("repo")
+	// Its own server: its base URL has no port, and it changes the edge settings.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg.S3Target, Alias: alias, Env: map[string]string{"TR_BASE_URL": "http://" + alias}})
 	const token = "invalid-token-for-e2e"
 	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{

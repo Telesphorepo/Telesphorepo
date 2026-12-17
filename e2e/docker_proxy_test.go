@@ -71,6 +71,7 @@ type proxyRemote struct {
 // telesphorepoRemote starts a second server with a private docker repo that a user downloads.
 func telesphorepoRemote(t *testing.T) *proxyRemote {
 	t.Helper()
+	// Its own server: TestDockerProxy stops the remote and counts the requests in its log.
 	remote := StartServer(t, ServerOpts{})
 	repo := RandName("rpriv")
 	remote.CreateRepo(t, repo, "docker", false, nil)
@@ -162,6 +163,7 @@ func distributionRemote(t *testing.T) *proxyRemote {
 func TestDockerProxy(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: it changes docker.link_grace.
 		s := StartServer(t, opts)
 		host := registryHost(s)
 		d := StartDind(t, host)

@@ -69,6 +69,7 @@ func (c cacheTimes) header(immutable bool) string {
 func TestCacheControl(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: it changes cache.fresh, cache.stale and cache.fixed.
 		s := StartServer(t, opts)
 		priv, pub := RandName("cpriv"), RandName("cpub")
 		mixed, open := RandName("cmix"), RandName("copen")

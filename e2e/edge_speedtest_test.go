@@ -25,6 +25,7 @@ import (
 func TestEdgeSpeedTest(t *testing.T) {
 	t.Parallel()
 	tg := StartSeaweedFS(t)
+	// Its own server: it runs on S3 and changes the edge settings.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
 	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"edge.home_hint": "weur"}, s.Admin(), nil)
 

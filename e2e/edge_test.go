@@ -24,6 +24,7 @@ import (
 func TestEdgeWorkerDownload(t *testing.T) {
 	t.Parallel()
 	tg := StartSeaweedFS(t)
+	// Its own server: it runs on S3 and changes the edge settings.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
 	region := tg.Bucket + "-enam"
 	updates := RandName("updates")

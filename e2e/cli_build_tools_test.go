@@ -36,6 +36,7 @@ func TestCLIMaven(t *testing.T) {
 	t.Parallel()
 	c := newCLI(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: it changes publish.session_ttl.
 		s := StartServer(t, opts)
 		repo, central := RandName("releases"), RandName("central")
 		s.CreateRepo(t, repo, "maven", false, nil)
@@ -193,7 +194,7 @@ func TestCLIGradle(t *testing.T) {
 	other := RandName("otherhost")
 	startCaddy(t, otherHostConf, "Caddy of another host", other)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("plugins")
 		s.CreateRepo(t, repo, "maven", true, nil)
 		dev := RandName("dev")

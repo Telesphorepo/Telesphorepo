@@ -54,6 +54,7 @@ func apiMavenPut(t testing.TB, s *Server, repo, path, body string) {
 
 func TestAPISession(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes session_ttl and session_max_age, and makes a failed sign-in.
 	s := StartServer(t, ServerOpts{})
 	s.CreateUser(t, "alice", "alice-password-1")
 
@@ -160,6 +161,7 @@ func TestAPISession(t *testing.T) {
 
 func TestAPITokens(t *testing.T) {
 	t.Parallel()
+	// Its own server: it makes a failed sign-in (the deleted token).
 	s := StartServer(t, ServerOpts{})
 	s.CreateUser(t, "alice", "alice-password-1")
 	s.CreateUser(t, "bob", "bob-password-1")
@@ -218,6 +220,7 @@ func TestAPITokens(t *testing.T) {
 // alone cannot go around the second factor. HTTP Basic keeps working for the read routes.
 func TestAPISessionRule(t *testing.T) {
 	t.Parallel()
+	// Its own server: it makes a failed sign-in (a password change without the current password).
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("rule")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -331,6 +334,7 @@ func TestAPISessionRule(t *testing.T) {
 
 func TestAPIReposAndPermissions(t *testing.T) {
 	t.Parallel()
+	// Its own server: it lists every public repo of the server.
 	s := StartServer(t, ServerOpts{})
 	admin := s.Admin()
 	s.CreateUser(t, "dave", "dave-password-1")
@@ -504,7 +508,7 @@ func TestAPIReposAndPermissions(t *testing.T) {
 
 func TestAPIAssetsPagination(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("assets")
 	s.CreateRepo(t, repo, "maven", false, nil)
 
@@ -563,6 +567,7 @@ func TestAPIAssetsPagination(t *testing.T) {
 
 func TestAPISearch(t *testing.T) {
 	t.Parallel()
+	// Its own server: it searches every repo of the server.
 	s := StartServer(t, ServerOpts{})
 	s.CreateUser(t, "erin", "erin-password-1")
 	erin := Basic{"erin", "erin-password-1"}
@@ -672,7 +677,7 @@ func TestAPISearch(t *testing.T) {
 // problem document of an unknown API route.
 func TestAPIChanges(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	for _, since := range []string{"", "?since=v0.0.0", "?since=0.0.1-rc.1"} {
 		resp, b := s.Do(t, s.NewRequest(t, http.MethodGet, "/api/changes"+since, nil), nil)
 		if resp.StatusCode != http.StatusOK {
@@ -708,9 +713,10 @@ func TestAPIChanges(t *testing.T) {
 // /status and /usage.
 func TestAPIFormats(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
-	s.CreateUser(t, "erin", "erin-password-1")
-	erin := Basic{"erin", "erin-password-1"}
+	s := SharedServer(t)
+	user := RandName("erin")
+	s.CreateUser(t, user, "erin-password-1")
+	erin := Basic{user, "erin-password-1"}
 
 	var formats []struct {
 		Name string `json:"name"`

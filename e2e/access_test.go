@@ -93,6 +93,7 @@ func wantSentence(t *testing.T, what, got, want string) {
 
 func TestEffectiveAccess(t *testing.T) {
 	t.Parallel()
+	// Its own server: it counts the server's administrators.
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("acc")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -349,7 +350,7 @@ func TestEffectiveAccess(t *testing.T) {
 // another.
 func TestRepoSettingsPermission(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	mine, other := RandName("mine"), RandName("other")
 	s.CreateRepo(t, mine, "raw", false, nil)
 	s.CreateRepo(t, other, "raw", false, nil)
@@ -423,7 +424,7 @@ func TestRepoSettingsPermission(t *testing.T) {
 // groups applies every group or none.
 func TestAccessPermission(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo, other := RandName("acc"), RandName("other")
 	s.CreateRepo(t, repo, "raw", false, nil)
 	s.CreateRepo(t, other, "raw", false, nil)
@@ -557,6 +558,7 @@ func TestAccessPermission(t *testing.T) {
 // they hold.
 func TestLastPeople(t *testing.T) {
 	t.Parallel()
+	// Its own server: the bootstrap admin is the only administrator and the only holder of people.manage.
 	s := StartServer(t, ServerOpts{})
 	allBut := func(drop string) []string {
 		return slices.DeleteFunc(s.ServerPerms(t), func(p string) bool { return p == drop })
@@ -654,7 +656,7 @@ func TestLastPeople(t *testing.T) {
 // permission or a repository permission other than download and publish.
 func TestSecondFactorRule(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("tfa")
 	s.CreateRepo(t, repo, "raw", false, nil)
 	dl, ed := RandName("dl"), RandName("ed")
@@ -762,12 +764,12 @@ func TestSecondFactorRule(t *testing.T) {
 // of an issuer that no provider matches is "other" with its subjects.
 func TestCIProviderPipelines(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("ci")
 	s.CreateRepo(t, repo, "raw", false, nil)
-	createTrust(t, s, trustPolicy{Name: "jenkins-" + randHex(2), Issuer: "https://jenkins.example.com/oidc",
+	createTrust(t, s, trustPolicy{Name: RandName("jenkins"), Issuer: "https://jenkins.example.com/oidc",
 		Claims: map[string][]string{"sub": {"https://jenkins.example.com/job/app/job/build/"}}, Repos: []string{repo}})
-	createTrust(t, s, trustPolicy{Name: "other-" + randHex(2), Issuer: "https://ci.example.com",
+	createTrust(t, s, trustPolicy{Name: RandName("other"), Issuer: "https://ci.example.com",
 		Claims: map[string][]string{"sub": {"pipeline:42"}}, Repos: []string{repo}})
 	a := getAccess(t, s, repo, "")
 	bySystem := map[string][]string{}

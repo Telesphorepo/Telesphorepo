@@ -30,6 +30,7 @@ type downloadStats struct {
 
 func TestDownloadStats(t *testing.T) {
 	t.Parallel()
+	// Its own server: it reads the server's download totals (GET /api/stats).
 	s := StartServer(t, ServerOpts{})
 	pub, priv := RandName("pub"), RandName("priv")
 	s.CreateRepo(t, pub, "raw", true, nil)
@@ -180,6 +181,7 @@ func auditPages(t *testing.T, s *Server, q string) []timedAudit {
 
 func TestAuditFilters(t *testing.T) {
 	t.Parallel()
+	// Its own server: it reads the whole audit log.
 	s := StartServer(t, ServerOpts{})
 	r1, r2 := RandName("one"), RandName("two")
 	s.CreateRepo(t, r1, "raw", false, nil)

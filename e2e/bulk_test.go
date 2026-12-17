@@ -98,6 +98,7 @@ func TestBulkRepos(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		opts.DataVolume = NewDataVolume(t)
+		// Its own server: it reads every repo.delete event and the objects of the store.
 		s := StartServer(t, opts)
 		a, b, c := rawRepoWithFile(t, s, "bulk-a"), rawRepoWithFile(t, s, "bulk-b"), rawRepoWithFile(t, s, "bulk-c")
 		for _, r := range []string{a, b, c} {
@@ -163,6 +164,7 @@ func TestBulkRepos(t *testing.T) {
 
 func TestBulkPeople(t *testing.T) {
 	t.Parallel()
+	// Its own server: it reads every user.update event and makes failed sign-ins (disabled users).
 	s := StartServer(t, ServerOpts{})
 	repo := rawRepoWithFile(t, s, "people")
 	u1, u2, u3 := RandName("dis"), RandName("dis"), RandName("keep")
@@ -230,7 +232,7 @@ func TestBulkPeople(t *testing.T) {
 
 func TestBulkAccess(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	r1, r2, r3 := rawRepoWithFile(t, s, "acc"), rawRepoWithFile(t, s, "acc"), rawRepoWithFile(t, s, "acc")
 	p1, p2, p3 := RandName("p"), RandName("p"), RandName("p")
 	for _, p := range []string{p1, p2, p3} {
@@ -307,9 +309,10 @@ func TestBulkAccess(t *testing.T) {
 // password over HTTP Basic is refused) and hold 1 to 1000 items.
 func TestBulkSessionRule(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := rawRepoWithFile(t, s, "rule")
-	s.CreateUser(t, "erin", "erin-password-1")
+	erin := RandName("erin")
+	s.CreateUser(t, erin, "erin-password-1")
 	routes := []struct {
 		method, path string
 		body         map[string]any
@@ -317,7 +320,7 @@ func TestBulkSessionRule(t *testing.T) {
 		{http.MethodPatch, "/api/repos", map[string]any{"names": []string{repo}, "anonymous_read": true}},
 		{http.MethodPost, "/api/repos/delete", map[string]any{"names": []string{repo}}},
 		{http.MethodPost, "/api/repos/" + repo + "/files/delete", map[string]any{"paths": []string{"f.txt"}}},
-		{http.MethodPatch, "/api/users", map[string]any{"usernames": []string{"erin"}, "disabled": true}},
+		{http.MethodPatch, "/api/users", map[string]any{"usernames": []string{erin}, "disabled": true}},
 	}
 	for _, r := range routes {
 		apiWant(t, s, r.method, r.path, r.body, s.AdminBasic(), http.StatusUnauthorized)

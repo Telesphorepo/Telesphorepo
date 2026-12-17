@@ -55,6 +55,7 @@ func TestDockerUploadHost(t *testing.T) {
 			env[k] = v
 		}
 		opts.Env = env
+		// Its own server: it sets its alias and base_url and changes docker.direct_uploads and docker.upload_url.
 		s := StartServer(t, opts)
 		startBodyLimitProxy(t, mainAlias, srvAlias)
 		mainHost, uploadURL := mainAlias+":8080", "http://"+srvAlias+":8080"

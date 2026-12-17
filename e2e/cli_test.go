@@ -15,6 +15,7 @@ import (
 // banner and generate the signing key "default", which a new Debian repo uses.
 func TestZeroConfigStartup(t *testing.T) {
 	t.Parallel()
+	// Its own server: it starts without a bootstrap admin.
 	s := StartServer(t, ServerOpts{NoBootstrapAdmin: true})
 
 	logs := s.Logs(t)
@@ -61,6 +62,7 @@ func TestZeroConfigStartup(t *testing.T) {
 // password piped on stdin, exactly as an operator would: "<engine> exec -i <ctr> ...".
 func TestCLIUser(t *testing.T) {
 	t.Parallel()
+	// Its own server: it runs telesphorepo-server user in the server container and makes a failed sign-in.
 	s := StartServer(t, ServerOpts{})
 	const bin = "/telesphorepo-server"
 

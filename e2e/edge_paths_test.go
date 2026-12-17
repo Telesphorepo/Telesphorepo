@@ -167,6 +167,7 @@ func TestEdgePathRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the regional bucket: %v", err)
 	}
+	// Its own server: it runs on S3, changes the edge settings and restarts the server.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
 
 	name, other := RandName("edgeraw"), RandName("edgeallow")
