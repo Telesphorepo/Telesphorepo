@@ -3177,8 +3177,9 @@ run (`E2E_IMAGE` names another and skips the build). The engine comes from
   an address (`internal/auth/ratelimit.go`) refuses every test of the server after 10 failures or
   with 10 password checks in flight: hence 8 tests a server. A test starts its own server
   (`StartServer`, with a comment that says why) when it:
-  - needs options of its own, a restart, a command in the container or the server log as
-    evidence (it holds every test's lines);
+  - needs options of its own, a stop or a restart, a command in the container or the server log
+    as evidence (it holds every test's lines), or a second server beside a shared one, such as
+    the remote of a proxy (`SharedServer` may give one test the same server twice);
   - changes what every test relies on: a setting (`PATCH /api/settings`), trusted proxies, the
     store, backups, the edge, Nexus, or the bootstrap admin (permissions, password, sessions,
     devices, factors), or signs the admin in or takes its codes (three factors serve every test);
@@ -3191,8 +3192,8 @@ run (`E2E_IMAGE` names another and skips the build). The engine comes from
     setup code instead, and `Challenge` waits out a 429 as the CLI does.
 
   The harness fails a test that changes a setting, the store, the edge, Nexus or the admin of a
-  shared server, restarts it, runs a command in it or reads its log. A failing test logs the
-  lines of its shared server since it began.
+  shared server, stops or restarts it, runs a command in it, reads its log or starts the device
+  flow on it. A failing test logs the lines of its shared server since it began.
 - **Stores.** A test whose subject is the store runs on `fs` and on SeaweedFS S3
   (`ForEachStorage`, at the same time): each format's byte path, presigned redirects, the blob GC
   and the CLI's uploads. A delete writes rows only, so delete tests run on `fs`. Every other test runs once, on `fs` (`OnLocalDisk`). An import

@@ -287,7 +287,7 @@ func stopSharedServers() {
 	for _, slot := range sharedPool.slots {
 		if slot.srv != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			_ = slot.srv.Terminate(ctx, testcontainers.StopTimeout(0))
+			_ = slot.srv.Container.Terminate(ctx, testcontainers.StopTimeout(0))
 			cancel()
 		}
 	}
@@ -350,6 +350,28 @@ func (s *Server) ownServer(t testing.TB, what string) {
 	if s.shared {
 		t.Fatalf("%s on the shared server %s: the test needs a server of its own (StartServer)", what, s.Alias)
 	}
+}
+
+// errShared is the error of a stop of a shared server, which serves every test of it.
+func (s *Server) errShared(what string) error {
+	return fmt.Errorf("%s the shared server %s: the test needs a server of its own (StartServer)", what, s.Alias)
+}
+
+// Stop stops the server container. A shared server refuses: the other tests of it run on.
+func (s *Server) Stop(ctx context.Context, timeout *time.Duration) error {
+	if s.shared {
+		return s.errShared("stop")
+	}
+	return s.Container.Stop(ctx, timeout)
+}
+
+// Terminate removes the server container. A shared server refuses: stopSharedServers removes it
+// after the run.
+func (s *Server) Terminate(ctx context.Context, opts ...testcontainers.TerminateOption) error {
+	if s.shared {
+		return s.errShared("remove")
+	}
+	return s.Container.Terminate(ctx, opts...)
 }
 
 // bannerPasswordRe matches the "password: <pw>" line of the first-start admin banner; the
@@ -1729,9 +1751,13 @@ type Enrollment struct {
 // b64 is the encoding of device keys, nonces and signatures on the wire.
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
-// StartEnrollment generates an Ed25519 key and starts the device flow for it, without auth.
+// StartEnrollment generates an Ed25519 key and starts the device flow for it, without auth. The
+// device flow allows each client address 10 enrollments and then one every 30 s
+// (internal/publish/cleanup.go), and every test of a shared server comes from the one address of
+// the host, so a shared server refuses it: PublishToken sets a device up there with a setup code.
 func (s *Server) StartEnrollment(t testing.TB, name string) (Enrollment, ed25519.PrivateKey) {
 	t.Helper()
+	s.ownServer(t, "the device flow")
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -1792,9 +1818,9 @@ func (s *Server) device(t testing.TB, user string) *Device {
 }
 
 // deviceFor is device for a publish to repo. On a shared server the harness sets the device up
-// with a setup code of repo (SetupDevice) when it knows the repo: the device flow allows each
-// client address 10 enrollments and then one every 30 s (internal/publish/cleanup.go), and
-// every test of a shared server comes from the one address of the host.
+// with a setup code of repo (SetupDevice), since the device flow is not for a shared server
+// (StartEnrollment): there device, which knows no repo, finds a device only after a publish of
+// the user.
 func (s *Server) deviceFor(t testing.TB, user, repo string) *Device {
 	t.Helper()
 	u := s.user(user)
