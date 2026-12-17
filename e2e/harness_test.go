@@ -518,7 +518,7 @@ func runContainer(ctx context.Context, image string, opts ...testcontainers.Cont
 			return c, err
 		}
 		if c != nil {
-			_ = c.Terminate(ctx)
+			_ = c.Terminate(ctx, testcontainers.StopTimeout(0))
 		}
 	}
 }
@@ -1345,7 +1345,7 @@ func stopSharedSeaweed() {
 	if seaweed.c != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		_ = seaweed.c.Terminate(ctx)
+		_ = seaweed.c.Terminate(ctx, testcontainers.StopTimeout(0))
 	}
 }
 
@@ -1365,18 +1365,33 @@ func runSeaweed(ctx context.Context, alias string) (*testcontainers.DockerContai
 		img = "chrislusf/seaweedfs:4.58"
 	}
 	s3conf := fmt.Sprintf(`{"identities":[{"name":"e2e","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`, seaweedAccess, seaweedSecret)
-	c, err := runContainer(ctx, img,
-		e2eContainer,
-		// Each test bucket is a SeaweedFS collection, and a collection grows 7 volumes on its first
-		// write. The default of 8 volumes (of 30 GB each) runs out after a few buckets, and later
-		// writes answer 500 "no free volumes left". Small volumes and a high limit fit a whole run.
-		testcontainers.WithCmd("server", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json",
-			"-master.volumeSizeLimitMB=32", "-volume.max=2000"),
-		testcontainers.WithExposedPorts("8333/tcp"),
-		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(s3conf), ContainerFilePath: "/etc/seaweedfs/s3.json", FileMode: 0o644}),
-		network.WithNetwork([]string{alias}, TestNetwork),
-		testcontainers.WithWaitStrategyAndDeadline(2*time.Minute, wait.ForListeningPort("8333/tcp").WithStartupTimeout(2*time.Minute)),
-	)
+	var c *testcontainers.DockerContainer
+	var err error
+	for attempt := range 2 {
+		c, err = runContainer(ctx, img,
+			e2eContainer,
+			// Each test bucket is a SeaweedFS collection, and a collection grows 7 volumes on its first
+			// write. The default of 8 volumes (of 30 GB each) runs out after a few buckets, and later
+			// writes answer 500 "no free volumes left". Small volumes and a high limit fit a whole run.
+			testcontainers.WithCmd("server", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json",
+				"-master.volumeSizeLimitMB=32", "-volume.max=2000"),
+			testcontainers.WithExposedPorts("8333/tcp"),
+			testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(s3conf), ContainerFilePath: "/etc/seaweedfs/s3.json", FileMode: 0o644}),
+			network.WithNetwork([]string{alias}, TestNetwork),
+			testcontainers.WithWaitStrategyAndDeadline(30*time.Second,
+				wait.ForHTTP("/").WithPort("8333/tcp").WithStatusCodeMatcher(func(status int) bool { return status > 0 }).
+					WithPollInterval(50*time.Millisecond).WithStartupTimeout(30*time.Second)),
+		)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && c != nil {
+			tctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			_ = c.Terminate(tctx, testcontainers.StopTimeout(0))
+			cancel()
+			c = nil
+		}
+	}
 	if err != nil {
 		err = fmt.Errorf("start seaweedfs: %w", err)
 		if c != nil {

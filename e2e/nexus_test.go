@@ -1020,8 +1020,9 @@ func TestNexus(t *testing.T) {
 	var (
 		jar1, pom1, jar2, pom2 []byte
 		debs                   *debPackages
+		s3Target               *S3Target
 	)
-	// Build Maven, Debian, and RPM fixtures in parallel while Nexus boots.
+	// Build Maven, Debian, and RPM fixtures and warm SeaweedFS in parallel while Nexus boots.
 	t.Run("fixtures", func(t *testing.T) {
 		t.Run("maven", func(t *testing.T) {
 			t.Parallel()
@@ -1034,6 +1035,10 @@ func TestNexus(t *testing.T) {
 		t.Run("rpm", func(t *testing.T) {
 			t.Parallel()
 			buildRPMPackages(t)
+		})
+		t.Run("seaweedfs", func(t *testing.T) {
+			t.Parallel()
+			s3Target = StartSeaweedFS(t)
 		})
 	})
 	raws := []nexusRawFile{
@@ -1440,15 +1445,14 @@ func TestNexus(t *testing.T) {
 	} {
 		t.Run(sub.name, func(t *testing.T) { t.Parallel(); sub.run(t, n, s) })
 	}
-	t.Run("s3", func(t *testing.T) { t.Parallel(); nexusOnS3(t, n) })
+	t.Run("s3", func(t *testing.T) { t.Parallel(); nexusOnS3(t, n, s3Target) })
 }
 
 // nexusOnS3 imports a raw repo into a server on S3 storage: the imported files are objects of the
 // bucket, and the server serves them from S3. The import is the same byte pipeline on either
 // store (the core zone runs each format's byte path on S3), so the formats import on the local
 // disk only.
-func nexusOnS3(t *testing.T, n *Nexus) {
-	tg := StartSeaweedFS(t)
+func nexusOnS3(t *testing.T, n *Nexus, tg *S3Target) {
 	// Its own server: it runs on S3 and imports from a Nexus source.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
 	src, first := nexusRawRepo(t, n, "src-s3")

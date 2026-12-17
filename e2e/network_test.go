@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Telesphorepo/Telesphorepo/internal/netrules"
+	"github.com/testcontainers/testcontainers-go"
 )
 
 // Network rules: the client address behind trusted proxies, the allowed networks of the repos,
@@ -587,7 +588,7 @@ func TestPresetIPLists(t *testing.T) {
 	}
 
 	// A restart without the stub works from the stored lists.
-	if err := stub.Terminate(t.Context()); err != nil {
+	if err := stub.Terminate(t.Context(), testcontainers.StopTimeout(0)); err != nil {
 		t.Fatalf("stop the stub: %v", err)
 	}
 	s.Restart(t)

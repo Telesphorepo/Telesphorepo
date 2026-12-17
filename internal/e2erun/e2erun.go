@@ -31,7 +31,7 @@ const (
 	// ReferenceCalibration is the time of the calibration batch of "go tool task test" (a fixed
 	// piece of the work of the tests) on the reference computer. A computer whose calibration
 	// takes longer gets a longer budget, a faster one a shorter (Budget / ZoneBudget).
-	ReferenceCalibration = 1200 * time.Millisecond
+	ReferenceCalibration = 1350 * time.Millisecond
 
 	// The budget of a computer stays within these multiples of the reference budget, so a
 	// disturbed calibration cannot make it absurd. The floor is higher than the calibration alone
