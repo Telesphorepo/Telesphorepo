@@ -1,7 +1,7 @@
 <!--
   General: the settings groups that belong to no dedicated page (their page is ""), each with the
   label and the help the server gives: Server identity (name and logo) first, then server-wide
-  behavior (logging, request body limit, search indexing). Domains, Sign-in & security, Storage,
+  behavior (logging, request body limit, search indexing, download caching). Domains, Sign-in & security, Storage,
   Network and proxy and Activity each own their own settings. The name saves with the form; the
   logo is its own action (LogoField) that applies at once.
 -->

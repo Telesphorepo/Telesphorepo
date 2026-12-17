@@ -8,6 +8,7 @@
   (files and size) and the groups it is in.
   A group: how a build uses it ("Use this one address in your build") and its members in read
   order. The member edits go into the same draft; a save that removes members asks first.
+  Every kind: its cache times (CacheCard, the repo field cache), in the same draft.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -30,6 +31,7 @@
   import RemoteCard from "./RemoteCard.svelte";
   import RedirectsCard from "./RedirectsCard.svelte";
   import DomainsCard from "./DomainsCard.svelte";
+  import CacheCard, { cacheField, cacheForm } from "./CacheCard.svelte";
   import Stat from "../overview/Stat.svelte";
   import { Input } from "$lib/components/ui/input";
   import { auth } from "$lib/auth.svelte";
@@ -44,6 +46,7 @@
     name: untrack(() => repo.name),
     description: untrack(() => repo.description),
     members: untrack(() => memberNames(repo)),
+    cache: untrack(() => cacheForm(repo.fields?.cache)),
   });
   // A holder of All repositories renames the repository here; its old name stays as a redirect.
   const canRename = $derived(auth.can("repositories.all"));
@@ -106,6 +109,7 @@
 
   async function save() {
     if (nameError) throw new Error(nameError);
+    if (draft.changed.includes("cache")) cacheField(draft.value.cache); // throws the first error of a time
     if (removed.length || renamed) {
       confirmOpen = true;
       return;
@@ -123,11 +127,15 @@
     if (membersChanged) {
       members = memberNames(await api.repos.setMembers(repo.name, v.members));
     }
+    let cache = draft.saved.cache;
+    if (draft.changed.includes("cache")) {
+      cache = cacheForm((await api.repos.update(repo.name, { fields: { cache: cacheField(v.cache) } })).fields?.cache);
+    }
     let name = draft.saved.name;
     if (renamed) {
       name = (await api.repos.rename(repo.name, newName)).name;
     }
-    draft.commit({ name, description, members });
+    draft.commit({ name, description, members, cache });
     if (name !== repo.name) {
       toast.success(`Renamed ${repo.name} to ${name}`);
       navigate(repoSettingsPath(name, "overview"), { replace: true, force: true });
@@ -174,6 +182,7 @@
   {/if}
 {/if}
 
+<CacheCard bind:times={draft.value.cache} />
 <RedirectsCard {repo} />
 <DomainsCard {repo} />
 
