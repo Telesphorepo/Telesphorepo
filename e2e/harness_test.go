@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/pquerna/otp"
@@ -70,6 +73,14 @@ type ServerOpts struct {
 	TLS bool
 }
 
+// isDefault reports whether opts are the defaults: the fs store, and no alias, env, files,
+// volumes, TLS or random admin password of the test's own.
+func (opts ServerOpts) isDefault() bool {
+	return opts.Alias == "" && len(opts.Env) == 0 && (opts.Storage == "" || opts.Storage == "fs") && opts.S3 == nil &&
+		len(opts.Files) == 0 && opts.DataVolume == "" && len(opts.Mounts) == 0 && !opts.NoBootstrapAdmin &&
+		len(opts.Aliases) == 0 && !opts.TLS
+}
+
 type Server struct {
 	testcontainers.Container
 	URL         string // host-mapped base URL, e.g. http://localhost:PORT
@@ -78,14 +89,31 @@ type Server struct {
 	AdminUser   string
 	AdminPass   string
 
+	shared    bool // a shared server (SharedServer): sharedGuard checks what its tests do
 	mu        sync.Mutex
 	users     map[string]*harnessUser // what the harness knows about each user (see publish helpers)
 	adminSess *Session                // see Admin
 }
 
-// StartServer starts a server container on TestNetwork and waits for /healthz.
+// StartServer starts a server container of the test's own on TestNetwork and waits for /healthz.
+// A test that may share a server takes SharedServer (or ServerFor) instead.
 func StartServer(t testing.TB, opts ServerOpts) *Server {
 	t.Helper()
+	srv, c, err := startServer(opts)
+	registerCleanup(t, c, "server "+srv.Alias)
+	if err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	if opts.NoBootstrapAdmin {
+		srv.AdminPass = srv.BannerPassword(t)
+	}
+	return srv
+}
+
+// startServer starts a server container on TestNetwork and waits for /healthz. It returns the
+// container also when the start failed after the container was created, so the caller removes it.
+// The admin password of a server with NoBootstrapAdmin is the caller's to read (BannerPassword).
+func startServer(opts ServerOpts) (*Server, *testcontainers.DockerContainer, error) {
 	ctx := context.Background()
 	if opts.Alias == "" {
 		opts.Alias = RandName("repo")
@@ -95,12 +123,13 @@ func StartServer(t testing.TB, opts ServerOpts) *Server {
 	if opts.TLS {
 		scheme = "https"
 	}
+	srv := &Server{InternalURL: scheme + "://" + opts.Alias + ":8080", Alias: opts.Alias, AdminUser: "admin", AdminPass: adminPass}
 	env := map[string]string{
 		"TR_COOKIE_SECURE":   "false",
 		"TR_INDEX_DEBOUNCE":  "300ms",
 		"TR_INDEX_MAX_DELAY": "3s",
 		"TR_LOG_LEVEL":       "debug",
-		"TR_BASE_URL":        scheme + "://" + opts.Alias + ":8080",
+		"TR_BASE_URL":        srv.InternalURL,
 	}
 	if !opts.NoBootstrapAdmin {
 		env["TR_BOOTSTRAP_ADMIN_USER"] = "admin"
@@ -111,13 +140,13 @@ func StartServer(t testing.TB, opts ServerOpts) *Server {
 	case "", "fs":
 	case "s3":
 		if opts.S3 == nil {
-			t.Fatal("StartServer: Storage s3 requires S3 target")
+			return srv, nil, errors.New("storage s3 requires an S3 target")
 		}
 		for k, v := range opts.S3.ServerEnv() {
 			env[k] = v
 		}
 	default:
-		t.Fatalf("StartServer: unknown storage %q", opts.Storage)
+		return srv, nil, fmt.Errorf("unknown storage %q", opts.Storage)
 	}
 	for k, v := range opts.Env {
 		env[k] = v
@@ -143,19 +172,184 @@ func StartServer(t testing.TB, opts ServerOpts) *Server {
 		testcontainers.WithWaitStrategyAndDeadline(90*time.Second, wait.ForHTTP("/healthz").WithPort("8080/tcp").WithTLS(opts.TLS).WithAllowInsecure(opts.TLS).
 			WithStartupTimeout(90*time.Second)),
 	)
-	registerCleanup(t, c, "server "+opts.Alias)
 	if err != nil {
-		t.Fatalf("start server: %v", err)
+		return srv, c, err
 	}
-	ep, err := c.PortEndpoint(ctx, "8080/tcp", scheme)
-	if err != nil {
-		t.Fatalf("server endpoint: %v", err)
+	srv.Container = c
+	if srv.URL, err = c.PortEndpoint(ctx, "8080/tcp", scheme); err != nil {
+		return srv, c, fmt.Errorf("server endpoint: %w", err)
 	}
-	srv := &Server{Container: c, URL: ep, InternalURL: scheme + "://" + opts.Alias + ":8080", Alias: opts.Alias, AdminUser: "admin", AdminPass: adminPass}
-	if opts.NoBootstrapAdmin {
-		srv.AdminPass = srv.BannerPassword(t)
+	return srv, c, nil
+}
+
+// ---------------------------------------------------------------- shared servers
+
+// Tests that need nothing of a server but what any server has share the servers of the run
+// (SharedServer). Each test on one makes its own repos, users and other named things with
+// RandName, and leaves alone what every test of the server relies on: AGENTS.md and SPEC.md
+// ("Testing") say what that is. sharedGuard fails a test that changes it anyway.
+
+// testsPerSharedServer is how many tests share one server at a time. Every test of a shared
+// server reaches it from the one address of the host, and the failed sign-in limit of an address
+// (internal/auth/ratelimit.go: 10 attempts) counts the password checks in flight: the eleventh
+// check at once from one address is refused. A test checks one password at a time.
+const testsPerSharedServer = 8
+
+// sharedSlot is one server of the pool, started by the first test it is handed to.
+type sharedSlot struct {
+	start sync.Mutex // held while the server starts; a failed start is tried again by the next test
+	srv   *Server
+	tests int // the tests that hold the server now (guarded by sharedPool.mu)
+}
+
+var sharedPool struct {
+	mu    sync.Mutex
+	slots []*sharedSlot
+}
+
+// SharedServer returns a server that the test shares with other tests of the run: one of a pool
+// of one server per testsPerSharedServer parallel tests (go test -parallel), the one that the
+// fewest tests hold. It has the default options of StartServer and lives until the run ends
+// (stopSharedServers). When the test fails, the log of the server since the test began is in
+// its output.
+func SharedServer(t testing.TB) *Server {
+	t.Helper()
+	sharedPool.mu.Lock()
+	if sharedPool.slots == nil {
+		parallel := runtime.GOMAXPROCS(0)
+		if f := flag.Lookup("test.parallel"); f != nil {
+			if n, err := strconv.Atoi(f.Value.String()); err == nil && n > 0 {
+				parallel = n
+			}
+		}
+		for range (parallel + testsPerSharedServer - 1) / testsPerSharedServer {
+			sharedPool.slots = append(sharedPool.slots, &sharedSlot{})
+		}
 	}
+	slot := sharedPool.slots[0]
+	for _, s := range sharedPool.slots[1:] {
+		if s.tests < slot.tests {
+			slot = s
+		}
+	}
+	slot.tests++
+	sharedPool.mu.Unlock()
+	t.Cleanup(func() {
+		sharedPool.mu.Lock()
+		slot.tests--
+		sharedPool.mu.Unlock()
+	})
+
+	slot.start.Lock()
+	if slot.srv == nil {
+		srv, c, err := startServer(ServerOpts{Alias: RandName("shared")})
+		if err != nil {
+			slot.start.Unlock()
+			if c != nil {
+				err = fmt.Errorf("%w\n%s", err, containerLogs(c))
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				_ = c.Terminate(ctx, testcontainers.StopTimeout(0))
+				cancel()
+			}
+			t.Fatalf("start a shared server: %v", err)
+		}
+		srv.shared = true
+		slot.srv = srv
+	}
+	srv := slot.srv
+	slot.start.Unlock()
+
+	began := time.Now()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("---- the last lines of the log of the shared server %s since the test began (other tests' lines are among them) ----\n%s",
+				srv.Alias, srv.logSince(began, 300))
+		}
+	})
 	return srv
+}
+
+// ServerFor returns a server with opts: a shared server for the default options (the fs store
+// and nothing else), else a server of the test's own. A test that may share a server calls it in
+// ForEachStorage and OnLocalDisk.
+func ServerFor(t testing.TB, opts ServerOpts) *Server {
+	t.Helper()
+	if opts.isDefault() {
+		return SharedServer(t)
+	}
+	return StartServer(t, opts)
+}
+
+// stopSharedServers removes the shared servers at the end of the run.
+func stopSharedServers() {
+	sharedPool.mu.Lock()
+	defer sharedPool.mu.Unlock()
+	for _, slot := range sharedPool.slots {
+		if slot.srv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			_ = slot.srv.Terminate(ctx, testcontainers.StopTimeout(0))
+			cancel()
+		}
+	}
+}
+
+// logSince returns at most the last n lines that the server wrote since the time since, through
+// the API of the container engine, which reads only those: the log of a shared server holds the
+// lines of every test of the run.
+func (s *Server) logSince(since time.Time, n int) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dc, err := testcontainers.NewDockerClientWithOpts(ctx)
+	if err != nil {
+		return "(logs unavailable: " + err.Error() + ")"
+	}
+	defer dc.Close()
+	rc, err := dc.ContainerLogs(ctx, s.GetContainerID(), client.ContainerLogsOptions{
+		ShowStdout: true, ShowStderr: true, Since: strconv.FormatInt(since.Unix(), 10), Tail: strconv.Itoa(n),
+	})
+	if err != nil {
+		return "(logs unavailable: " + err.Error() + ")"
+	}
+	defer rc.Close()
+	var b bytes.Buffer
+	if _, err := stdcopy.StdCopy(&b, &b, rc); err != nil {
+		b.WriteString("(logs cut short: " + err.Error() + ")")
+	}
+	return b.String()
+}
+
+// sharedGuard fails a test of a shared server that changed what every test of the server relies
+// on: a server-wide setting or resource, or the session of the bootstrap admin. It runs after
+// each request of the harness with the answer's status; a refused change changed nothing.
+func (s *Server) sharedGuard(t testing.TB, req *http.Request, status int, auth Auth) {
+	t.Helper()
+	if !s.shared || status/100 != 2 || req.Method == http.MethodGet || req.Method == http.MethodHead {
+		return
+	}
+	p := req.URL.Path
+	what := ""
+	switch {
+	case p == "/api/settings" || p == "/api/network/trusted-proxies" || p == "/api/identity/logo" || p == "/api/backup/run":
+		what = "a server-wide setting"
+	case strings.HasPrefix(p, "/api/storage/") || strings.HasPrefix(p, "/api/edge/") || strings.HasPrefix(p, "/api/nexus/"):
+		what = "the store, the edge or a Nexus source of the server"
+	case p == "/api/users/"+s.AdminUser || p == "/api/users/"+s.AdminUser+"/permissions":
+		what = "the bootstrap admin"
+	case p == "/api/auth/logout" && sessionOf(auth) != nil && sessionOf(auth) == s.adminSession():
+		what = "the session of the bootstrap admin"
+	default:
+		return
+	}
+	t.Fatalf("%s %s changed %s of the shared server %s, which every test of the server relies on: the test needs a server of its own (StartServer)",
+		req.Method, p, what, s.Alias)
+}
+
+// ownServer fails the test when s is a shared server: what calls it acts on the whole server.
+func (s *Server) ownServer(t testing.TB, what string) {
+	t.Helper()
+	if s.shared {
+		t.Fatalf("%s on the shared server %s: the test needs a server of its own (StartServer)", what, s.Alias)
+	}
 }
 
 // bannerPasswordRe matches the "password: <pw>" line of the first-start admin banner; the
@@ -184,6 +378,7 @@ func (s *Server) BannerPassword(t testing.TB) string {
 // (not the API) so piped-stdin behaviour matches what an operator gets.
 func (s *Server) Exec(t testing.TB, stdin string, args ...string) (int, string) {
 	t.Helper()
+	s.ownServer(t, "a command in the server container")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	argv := append([]string{"exec", "-i", s.GetContainerID()}, args...)
@@ -245,8 +440,13 @@ func containerLogs(c testcontainers.Container) string {
 	return string(b)
 }
 
-// Logs returns the server container's combined output so far.
-func (s *Server) Logs(t testing.TB) string { t.Helper(); return containerLogs(s.Container) }
+// Logs returns the server container's combined output so far. The log of a shared server holds
+// every test's lines, so a test that reads the log has a server of its own.
+func (s *Server) Logs(t testing.TB) string {
+	t.Helper()
+	s.ownServer(t, "a read of the server log")
+	return containerLogs(s.Container)
+}
 
 // LogsThrough returns the server's output once it holds the access log line of every request that
 // returned before the call. The server writes an access log line after the handler returns, and
@@ -278,6 +478,7 @@ func (s *Server) Restart(t testing.TB) { t.Helper(); s.RestartAfter(t, nil) }
 // edit the data volume.
 func (s *Server) RestartAfter(t testing.TB, whileStopped func()) {
 	t.Helper()
+	s.ownServer(t, "a restart")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if err := s.Stop(ctx, nil); err != nil {
@@ -615,6 +816,13 @@ func (s *Server) Admin() *Session {
 	return s.adminSess
 }
 
+// adminSession returns the session of Admin, nil before the first call of Admin.
+func (s *Server) adminSession() *Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.adminSess
+}
+
 // AdminBasic returns HTTP Basic credentials of the bootstrap admin: for format reads and the
 // GET routes of the API that are not admin routes.
 func (s *Server) AdminBasic() Basic { return Basic{s.AdminUser, s.AdminPass} }
@@ -659,6 +867,7 @@ func (s *Server) Do(t testing.TB, req *http.Request, auth Auth) (*http.Response,
 	if err != nil {
 		t.Fatalf("%s %s: read body: %v", req.Method, req.URL.Path, err)
 	}
+	s.sharedGuard(t, req, resp.StatusCode, auth)
 	return resp, b
 }
 
@@ -729,8 +938,8 @@ func (s *Server) Login(t testing.TB, user, pass string) *Session {
 func (s *Server) SignIn(t testing.TB, user, pass string) *Session {
 	t.Helper()
 	u := s.user(user)
-	u.pass = pass
-	if len(u.factors) > 0 {
+	u.setPass(pass)
+	if u.factorCount() > 0 {
 		return s.LoginTOTP(t, user)
 	}
 	jar, _ := cookiejar.New(nil)
@@ -797,7 +1006,7 @@ func (s *Server) registryPerms(t testing.TB, scope string) []string {
 func (s *Server) CreateUser(t testing.TB, name, pass string, perms ...string) {
 	t.Helper()
 	s.MustAPI(t, http.MethodPost, "/api/users", map[string]any{"username": name, "password": pass, "permissions": nonNil(perms)}, s.Admin(), nil)
-	s.user(name).pass = pass
+	s.user(name).setPass(pass)
 }
 
 // SetServerPerms replaces the server permissions of user with perms, as the bootstrap admin.
@@ -1163,7 +1372,9 @@ func tail(s string, n int) string {
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
-// ForEachStorage runs fn as subtests "fs" and "seaweedfs".
+// ForEachStorage runs fn as subtests "fs" and "seaweedfs". fn starts its server with ServerFor
+// (the fs subtest gets a shared server, the seaweedfs one a server of its own), or with
+// StartServer when it needs its own on both.
 func ForEachStorage(t *testing.T, fn func(t *testing.T, opts ServerOpts)) {
 	t.Run("fs", func(t *testing.T) { t.Parallel(); fn(t, ServerOpts{Storage: "fs"}) })
 	t.Run("seaweedfs", func(t *testing.T) { t.Parallel(); fn(t, ServerOpts{Storage: "s3", S3: StartSeaweedFS(t)}) })
@@ -1171,7 +1382,8 @@ func ForEachStorage(t *testing.T, fn func(t *testing.T, opts ServerOpts)) {
 
 // OnLocalDisk runs fn once, on the local disk store. A test whose subject is not the store takes
 // it: the byte path of each format, the redirects of S3, the blob GC and the uploads run on both
-// stores in their own tests (ForEachStorage). A delete writes rows only, so it runs here.
+// stores in their own tests (ForEachStorage). A delete writes rows only, so it runs here. fn
+// takes a shared server with ServerFor, or starts its own with StartServer.
 func OnLocalDisk(t *testing.T, fn func(t *testing.T, opts ServerOpts)) {
 	fn(t, ServerOpts{Storage: "fs"})
 }
@@ -1323,11 +1535,28 @@ func RunClientResult(t testing.TB, image string, opts ClientOpts) *ClientResult 
 // mints a session per publish with a signed challenge. Reads keep using passwords and read
 // tokens.
 
-// harnessUser is what the harness knows about one user of one server.
+// harnessUser is what the harness knows about one user of one server. The tests of a shared
+// server use its bootstrap admin at the same time, so the record is locked.
 type harnessUser struct {
+	mu      sync.Mutex // guards pass, factors and the steps of each factor
 	pass    string
 	factors []*totpFactor // TOTP factors the harness enrolled; empty until EnrollTOTP
-	device  *Device
+
+	enroll sync.Mutex // held while LoginTOTP enrolls the factors, so they are enrolled once
+	setup  sync.Mutex // held while the device is enrolled, so one is enrolled
+	device *Device
+}
+
+func (u *harnessUser) setPass(pass string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.pass = pass
+}
+
+func (u *harnessUser) factorCount() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.factors)
 }
 
 // totpFactor is one enrolled TOTP factor. The server refuses a step that was used once with the
@@ -1364,7 +1593,10 @@ func (s *Server) user(name string) *harnessUser {
 // Password returns the password the harness created user with.
 func (s *Server) Password(t testing.TB, user string) string {
 	t.Helper()
-	pass := s.user(user).pass
+	u := s.user(user)
+	u.mu.Lock()
+	pass := u.pass
+	u.mu.Unlock()
 	if pass == "" {
 		t.Fatalf("harness: no password known for user %q (create the user with Server.CreateUser)", user)
 	}
@@ -1385,7 +1617,7 @@ func (s *Server) EnrollTOTP(t testing.TB, user string) {
 			Secret  string `json:"secret"`
 		}
 		var auth Auth = sess
-		if len(u.factors) > 0 {
+		if u.factorCount() > 0 {
 			auth = s.TOTPProof(t, sess, user)
 		}
 		s.MustAPI(t, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("e2e %d", i+1)}, auth, &setup)
@@ -1393,17 +1625,23 @@ func (s *Server) EnrollTOTP(t testing.TB, user string) {
 			t.Fatalf("POST /api/security/totp/begin for %s: no setup_id or secret in the answer", user)
 		}
 		f := &totpFactor{secret: setup.Secret}
-		s.MustAPI(t, http.MethodPost, "/api/security/totp/confirm", map[string]string{"setup_id": setup.SetupID, "code": totpCodeOf(t, f)}, sess, nil)
+		s.MustAPI(t, http.MethodPost, "/api/security/totp/confirm", map[string]string{"setup_id": setup.SetupID, "code": totpAt(t, f.secret, f.next())}, sess, nil)
+		u.mu.Lock()
 		u.factors = append(u.factors, f)
+		u.mu.Unlock()
 	}
 }
 
 // TOTPCode returns a TOTP code of user for a step that the harness has not used with the
-// chosen factor yet.
+// chosen factor yet: of the factors, the one whose last used step is the oldest. It takes the
+// step under the lock of the user, so tests that use the admin of a shared server at once never
+// get the same one.
 func (s *Server) TOTPCode(t testing.TB, user string) string {
 	t.Helper()
 	u := s.user(user)
+	u.mu.Lock()
 	if len(u.factors) == 0 {
+		u.mu.Unlock()
 		t.Fatalf("harness: user %q has no TOTP factor (use Server.EnrollTOTP)", user)
 	}
 	best := u.factors[0]
@@ -1412,32 +1650,33 @@ func (s *Server) TOTPCode(t testing.TB, user string) string {
 			best = f
 		}
 	}
-	return totpCodeOf(t, best)
+	step := best.next()
+	u.mu.Unlock()
+	return totpAt(t, best.secret, step)
 }
 
-// totpCodeOf returns a code of f for a step after its last used one and marks that step used.
-// The server accepts one step either side of its clock, so the harness uses the current step or
-// the next one, and waits when both are used. It keeps 3 s of margin at step boundaries for
-// clock skew between the host and the server container.
-func totpCodeOf(t testing.TB, f *totpFactor) string {
+// next takes the first step of f after its last used one, the current step at the earliest, and
+// marks it used. The caller holds the lock of the user of f, or f is not in the record yet.
+func (f *totpFactor) next() int64 {
+	f.lastStep = max(f.lastStep+1, time.Now().Unix()/30)
+	return f.lastStep
+}
+
+// totpAt waits until step may be used and returns the code of secret for it. The server accepts
+// one step either side of its clock, so the harness uses the current step or the next one, and
+// waits for a later one. It keeps 3 s of margin at step boundaries for clock skew between the
+// host and the server container: the next step waits until 3 s into the current one.
+func totpAt(t testing.TB, secret string, step int64) string {
 	t.Helper()
 	const margin = 3
-	for {
-		now := time.Now().Unix()
-		cur := now / 30
-		step := max(f.lastStep+1, cur)
-		if step == cur || (step == cur+1 && now%30 >= margin) {
-			f.lastStep = step
-			code, err := totp.GenerateCodeCustom(f.secret, time.Unix(step*30, 0), totp.ValidateOpts{
-				Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
-			})
-			if err != nil {
-				t.Fatalf("TOTP code: %v", err)
-			}
-			return code
-		}
-		time.Sleep(time.Until(time.Unix((step-1)*30+margin, 0)))
+	time.Sleep(time.Until(time.Unix((step-1)*30+margin, 0)))
+	code, err := totp.GenerateCodeCustom(secret, time.Unix(step*30, 0), totp.ValidateOpts{
+		Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+	})
+	if err != nil {
+		t.Fatalf("TOTP code: %v", err)
 	}
+	return code
 }
 
 // LoginTOTP enrolls TOTP factors for user when the harness has none, signs in and returns the
@@ -1446,9 +1685,7 @@ func totpCodeOf(t testing.TB, f *totpFactor) string {
 // approvals and manual sessions.
 func (s *Server) LoginTOTP(t testing.TB, user string) *Session {
 	t.Helper()
-	if len(s.user(user).factors) == 0 {
-		s.EnrollTOTP(t, user)
-	}
+	s.enrollOnce(t, user)
 	jar, _ := cookiejar.New(nil)
 	sess := &Session{Jar: jar}
 	var step struct {
@@ -1459,6 +1696,18 @@ func (s *Server) LoginTOTP(t testing.TB, user string) *Session {
 		s.MustAPI(t, http.MethodPost, "/api/auth/login/second", map[string]string{"totp_code": s.TOTPCode(t, user)}, sess, nil)
 	}
 	return sess
+}
+
+// enrollOnce enrolls TOTP factors for user when the harness has none, once however many tests
+// sign the user in at the same time (the admin of a shared server).
+func (s *Server) enrollOnce(t testing.TB, user string) {
+	t.Helper()
+	u := s.user(user)
+	u.enroll.Lock()
+	defer u.enroll.Unlock()
+	if u.factorCount() == 0 {
+		s.EnrollTOTP(t, user)
+	}
 }
 
 // Device is an enrolled device key.
@@ -1539,24 +1788,70 @@ func (s *Server) EnrollDevice(t testing.TB, user string) *Device {
 // device returns the cached device of user, enrolling it on first use.
 func (s *Server) device(t testing.TB, user string) *Device {
 	t.Helper()
+	return s.deviceFor(t, user, "")
+}
+
+// deviceFor is device for a publish to repo. On a shared server the harness sets the device up
+// with a setup code of repo (SetupDevice) when it knows the repo: the device flow allows each
+// client address 10 enrollments and then one every 30 s (internal/publish/cleanup.go), and
+// every test of a shared server comes from the one address of the host.
+func (s *Server) deviceFor(t testing.TB, user, repo string) *Device {
+	t.Helper()
 	u := s.user(user)
+	u.setup.Lock()
+	defer u.setup.Unlock()
 	if u.device == nil {
-		u.device = s.EnrollDevice(t, user)
+		if s.shared && repo != "" {
+			u.device = s.SetupDevice(t, user, repo)
+		} else {
+			u.device = s.EnrollDevice(t, user)
+		}
 	}
 	return u.device
 }
 
-// Challenge asks for a publish nonce for device id.
+// SetupDevice sets up a new device key for user with a setup code of repo, the way telesphorepo
+// setup does: POST /api/devices/setup with the code and the public key.
+func (s *Server) SetupDevice(t testing.TB, user, repo string) *Device {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.NewSetupCode(t, user, repo)
+	var res struct {
+		DeviceID int64  `json:"device_id"`
+		User     string `json:"user"`
+	}
+	s.MustAPI(t, http.MethodPost, "/api/devices/setup", map[string]string{"code": c.Code, "name": "e2e " + user, "public_key": b64(pub)}, nil, &res)
+	if res.DeviceID == 0 || res.User != user {
+		t.Fatalf("POST /api/devices/setup for %s on %s: device %d of %q, want a device of %s", user, repo, res.DeviceID, res.User, user)
+	}
+	return &Device{ID: res.DeviceID, User: user, Key: key}
+}
+
+// Challenge asks for a publish nonce for device id. A 429 with the remedy retry is asked again
+// after its wait, as the CLI does: the server gives each client address a budget of challenges
+// (internal/publish/api.go), which the tests of a shared server share.
 func (s *Server) Challenge(t testing.TB, deviceID int64) string {
 	t.Helper()
 	var c struct {
 		Nonce string `json:"nonce"`
 	}
-	s.MustAPI(t, http.MethodPost, "/api/publish/challenge", map[string]any{"device_id": deviceID}, nil, &c)
-	if c.Nonce == "" {
-		t.Fatal("POST /api/publish/challenge: empty nonce")
+	for deadline := time.Now().Add(time.Minute); ; {
+		st, b := s.API(t, http.MethodPost, "/api/publish/challenge", map[string]any{"device_id": deviceID}, nil)
+		var p Problem
+		if st == http.StatusTooManyRequests && json.Unmarshal(b, &p) == nil && p.Remedy != nil && p.Remedy.Action == "retry" {
+			if wait := time.Duration(max(p.Remedy.After, 1)) * time.Second; time.Now().Add(wait).Before(deadline) {
+				time.Sleep(wait)
+				continue
+			}
+		}
+		if st/100 != 2 || json.Unmarshal(b, &c) != nil || c.Nonce == "" {
+			t.Fatalf("POST /api/publish/challenge: status %d: %s, want a nonce", st, b)
+		}
+		return c.Nonce
 	}
-	return c.Nonce
 }
 
 // Sign signs the mint message of nonce and repo with the device key.
@@ -1628,12 +1923,13 @@ func mustSession(t testing.TB, what string) func(st int, b []byte) PublishSessio
 // MintSession mints a session for repo with the user's cached device.
 func (s *Server) MintSession(t testing.TB, user, repo string) PublishSession {
 	t.Helper()
-	return mustSession(t, "mint a publish session for "+user+" on "+repo)(s.Mint(t, s.device(t, user), repo))
+	return mustSession(t, "mint a publish session for "+user+" on "+repo)(s.Mint(t, s.deviceFor(t, user, repo), repo))
 }
 
 // PublishToken returns a new publish-session token of user for repo: the password for one
 // publish (any username). The user's TOTP factor and device are set up on first use and
-// cached per server; every call mints a new session.
+// cached per server (on a shared server with a setup code of repo, see deviceFor); every call
+// mints a new session.
 func PublishToken(t testing.TB, s *Server, user, repo string) string {
 	t.Helper()
 	return s.MintSession(t, user, repo).Token

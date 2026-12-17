@@ -95,6 +95,8 @@ func runMain(m *testing.M) int {
 	TestNetwork = nw
 	defer func() { _ = nw.Remove(context.Background()) }()
 	defer stopSharedSeaweed()
+	// The shared servers outlive the tests that use them: no test's cleanup removes them.
+	defer stopSharedServers()
 
 	// The budget of the tests, which "go tool task test" scaled to this computer: go test's own
 	// timeout, whose clock starts in m.Run, after the setup above. It replaces any -timeout of the
