@@ -44,6 +44,7 @@ func wantAPIStatus(t *testing.T, what string, st int, b []byte, want ...int) {
 
 func TestPublishGate(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes publish.session_ttl, makes failed attempts and uses the device flow.
 	s := StartServer(t, ServerOpts{})
 	repo, other := RandName("pub"), RandName("other")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -251,6 +252,7 @@ func TestPublishGate(t *testing.T) {
 // approve a device or create a manual publish session.
 func TestSecondFactorLogin(t *testing.T) {
 	t.Parallel()
+	// Its own server: it signs the admin in without a factor, makes failed sign-ins and uses the device flow.
 	s := StartServer(t, ServerOpts{})
 	wantSetupOnly := func(t *testing.T, sess *Session, method, path string) {
 		t.Helper()
@@ -370,6 +372,7 @@ var userCodeRe = regexp.MustCompile(`^[A-Z]{4}-[A-Z]{4}$`)
 
 func TestDeviceEnrollment(t *testing.T) {
 	t.Parallel()
+	// Its own server: it uses the device flow and makes failed approvals (a wrong code).
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("dev")
 	s.CreateRepo(t, repo, "maven", false, nil)
@@ -454,6 +457,7 @@ func TestDeviceEnrollment(t *testing.T) {
 func TestDeviceEnrollmentExpiry(t *testing.T) {
 	t.Parallel()
 	vol := NewDataVolume(t)
+	// Its own server: it edits the database and restarts the server.
 	s := StartServer(t, ServerOpts{DataVolume: vol})
 	u := RandName("dev")
 	s.CreateUser(t, u, "dev-pass-1234")

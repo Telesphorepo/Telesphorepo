@@ -116,7 +116,7 @@ func mavenPOM(group, id, version, packaging, extra string) string {
 
 func TestVersionsAndSnippets(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("vers")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	pub := s.PublishAuth(t, s.AdminUser, repo)
@@ -450,7 +450,7 @@ func TestVersionsAndSnippets(t *testing.T) {
 func TestDockerVersions(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("dkv")
 		s.CreateRepo(t, repo, "docker", false, nil)
 		reader := RandName("reader")

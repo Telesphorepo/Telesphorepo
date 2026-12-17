@@ -122,9 +122,9 @@ func TestProxy(t *testing.T) {
 	t.Parallel()
 	rpms := buildRPMPackages(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		// The remote is a second server on the fs store, so its access log shows each request
-		// the proxy makes.
+		// Its own server: the remote, whose access log shows each request of the proxy; the test stops it.
 		remote := StartServer(t, ServerOpts{})
+		// Its own server: it reads the proxy's log for its failed remote requests.
 		s := StartServer(t, opts)
 
 		up := RandName("upstream")
@@ -401,8 +401,9 @@ func remoteFailures(t testing.TB, s *Server, repo, path string) int {
 func TestProxyStream(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: the remote, whose access log shows each request the proxy makes.
 		remote := StartServer(t, ServerOpts{})
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		up := RandName("upstream")
 		remote.CreateRepo(t, up, "maven", true, nil)
 		single, together := "com/e2e/big/1.0/big-1.0.jar", "com/e2e/big/2.0/big-2.0.jar"

@@ -61,7 +61,7 @@ func listSettings(t *testing.T, s *Server) (map[string]settingItem, string) {
 
 func TestSettingsAccess(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	// The groups come from what the admin sees: the admin holds every permission, so every group.
 	var resp struct {
 		Groups []struct {
@@ -73,8 +73,9 @@ func TestSettingsAccess(t *testing.T) {
 	if len(resp.Groups) == 0 {
 		t.Fatal("GET /api/settings as the admin lists no settings group")
 	}
-	s.CreateUser(t, "plain", "plainpass123")
-	plain := s.SignIn(t, "plain", "plainpass123")
+	user := RandName("plain")
+	s.CreateUser(t, user, "plainpass123")
+	plain := s.SignIn(t, user, "plainpass123")
 	// A person without a settings permission neither tests nor changes the settings of any group.
 	for _, g := range resp.Groups {
 		if st, b := s.API(t, http.MethodPost, "/api/settings/"+g.ID+"/test", map[string]any{}, plain); st != http.StatusForbidden {
@@ -93,6 +94,7 @@ func TestSettingsAccess(t *testing.T) {
 
 func TestSettingsLiveUpdateAndEnvLock(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes max_json_size.
 	s := StartServer(t, ServerOpts{})
 	items, _ := listSettings(t, s)
 
@@ -187,6 +189,7 @@ func TestBaseURLFromFirstSignIn(t *testing.T) {
 			env[k] = v
 		}
 		opts.Env = env
+		// Its own server: it leaves base_url unset, signs the admin in and changes the trusted proxies.
 		s := StartServer(t, opts)
 		// The harness admin session signs in at the address of the port mapping; every sign-in of
 		// this test names its own Host instead.
@@ -269,6 +272,7 @@ func TestBaseURLFromFirstSignIn(t *testing.T) {
 // database after a restart, and that the secret stays hidden.
 func TestSettingsSurviveRestart(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes settings and restarts the server.
 	s := StartServer(t, ServerOpts{})
 	const secret = "restart-client-secret"
 	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{
@@ -306,6 +310,7 @@ func TestSettingsSurviveRestart(t *testing.T) {
 // duration settings.
 func TestSettingsSizeAndDuration(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes max_upload_size and publish.device_ttl.
 	s := StartServer(t, ServerOpts{})
 	patch := func(key string, v any) {
 		t.Helper()
@@ -353,6 +358,7 @@ func TestSettingsSizeAndDuration(t *testing.T) {
 // TestSettingsSizeEnv checks that TR_MAX_UPLOAD_SIZE with a unit limits uploads.
 func TestSettingsSizeEnv(t *testing.T) {
 	t.Parallel()
+	// Its own server: it sets TR_MAX_UPLOAD_SIZE.
 	s := StartServer(t, ServerOpts{Env: map[string]string{"TR_MAX_UPLOAD_SIZE": "1MiB"}})
 	items, _ := listSettings(t, s)
 	if got := items["max_upload_size"]; got.Source != "env" || string(got.Value) != "1048576" || got.Display != "1 MiB" {
@@ -396,6 +402,7 @@ func putGetMaven(t *testing.T, s *Server, repo, name, content string) {
 // endpoint with a path is refused.
 func TestSettingsStorageBogusS3Refused(t *testing.T) {
 	t.Parallel()
+	// Its own server: it sends changes of the store (PATCH /api/settings), which must be refused.
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("mvn")
 	s.CreateRepo(t, repo, "maven", false, nil)

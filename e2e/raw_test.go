@@ -101,7 +101,7 @@ func rawWantPrecondition(t *testing.T, resp *http.Response, body []byte, repo, f
 	}
 }
 
-// rawFixture is a server with a private raw repo, a writer with a publish session, a reader with
+// rawFixture is a private raw repo on a server, a writer with a publish session, a reader with
 // a read token, and a file of 256 KiB at path.
 type rawFixture struct {
 	s                      *Server
@@ -110,10 +110,9 @@ type rawFixture struct {
 	data                   []byte
 }
 
-// startRaw starts the server of a rawFixture; the repo has the config cfg.
-func startRaw(t *testing.T, opts ServerOpts, cfg map[string]any) rawFixture {
+// newRawFixture makes a rawFixture on s; the repo has the config cfg.
+func newRawFixture(t *testing.T, s *Server, cfg map[string]any) rawFixture {
 	t.Helper()
-	s := StartServer(t, opts)
 	f := rawFixture{s: s, repo: RandName("raw"), writer: RandName("w")}
 	s.CreateRepo(t, f.repo, "raw", false, cfg)
 	reader := RandName("r")
@@ -134,7 +133,7 @@ func startRaw(t *testing.T, opts ServerOpts, cfg map[string]any) rawFixture {
 func TestRaw(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		f := startRaw(t, opts, nil)
+		f := newRawFixture(t, ServerFor(t, opts), nil)
 		s, tg, repo, path, data, readerAuth := f.s, opts.S3, f.repo, f.path, f.data, f.readerAuth
 
 		t.Run("download with token", func(t *testing.T) {
@@ -175,9 +174,11 @@ func TestRaw(t *testing.T) {
 func TestRawRules(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: it changes links.max_ttl, makes failed attempts (bad signed links) and reads the log.
+		s := StartServer(t, opts)
 		// The repo denies overwrites until the subtest "overwrite allow" allows them.
-		f := startRaw(t, opts, map[string]any{"overwrite": "deny"})
-		s, repo, path, data, writer := f.s, f.repo, f.path, f.data, f.writer
+		f := newRawFixture(t, s, map[string]any{"overwrite": "deny"})
+		repo, path, data, writer := f.repo, f.path, f.data, f.writer
 		writerAuth, readerAuth := f.writerAuth, f.readerAuth
 
 		t.Run("public repo", func(t *testing.T) {

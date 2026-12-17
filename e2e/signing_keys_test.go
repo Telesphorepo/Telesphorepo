@@ -74,6 +74,7 @@ func encryptedSigningKey(t *testing.T) (armored, passphrase string) {
 // with its own key, before and after the repo changes its key.
 func TestSigningKeys(t *testing.T) {
 	t.Parallel()
+	// Its own server: it lists every signing key and restarts the server.
 	s := StartServer(t, ServerOpts{})
 
 	// The first start created "default".

@@ -1011,6 +1011,7 @@ const nexusSyncInterval = 12 * time.Hour
 func TestNexus(t *testing.T) {
 	t.Parallel()
 	ready := StartNexus(t)
+	// Its own server: it imports from Nexus sources and changes the Nexus settings.
 	s := StartServer(t, ServerOpts{Storage: "fs"})
 	group := "com.example.nexus" + randHex(4)
 	groupPath := strings.ReplaceAll(group, ".", "/")
@@ -1443,6 +1444,7 @@ func TestNexus(t *testing.T) {
 // disk only.
 func nexusOnS3(t *testing.T, n *Nexus) {
 	tg := StartSeaweedFS(t)
+	// Its own server: it runs on S3 and imports from a Nexus source.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
 	src, first := nexusRawRepo(t, n, "src-s3")
 	bin := nexusRawFile{"dist/app.bin", rawRandom(t, 128<<10)}

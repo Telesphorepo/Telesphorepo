@@ -147,6 +147,7 @@ func candidateOf(t *testing.T, s *Server, addr string) *proxyCandidate {
 
 func TestClientIP(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes the trusted proxies and network.probe_hosts and makes failed sign-ins.
 	s := StartServer(t, ServerOpts{})
 
 	peer := signInIP(t, s, nil)
@@ -290,6 +291,7 @@ func putIPRules(t *testing.T, s *Server, repo string, in ipRules) ipRules {
 // lists and search. A public repo takes no networks.
 func TestAllowedNetworks(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes the trusted proxies, lists every repo and searches the server.
 	s := StartServer(t, ServerOpts{})
 	setTrustedProxies(t, s, []string{"private"})
 	repo := RandName("raw")
@@ -480,6 +482,7 @@ func getIPList(t *testing.T, s *Server, name string) ipListJSON {
 // repo, at the paths that TR_E2E_PRESET_BASE_URL points at.
 func TestPresetIPLists(t *testing.T) {
 	t.Parallel()
+	// Its own server: the test stops the stub.
 	stub := StartServer(t, ServerOpts{})
 	ranges := RandName("ranges")
 	stub.CreateRepo(t, ranges, "raw", true, map[string]any{"overwrite": "allow"})
@@ -496,6 +499,7 @@ func TestPresetIPLists(t *testing.T) {
 	put("ips-v6", "2001:db8::/32\n")
 	put("meta", `{"actions":["198.51.100.0/24"],"hooks":["192.0.2.0/24"]}`)
 
+	// Its own server: it sets TR_E2E_PRESET_BASE_URL, changes the trusted proxies and restarts.
 	s := StartServer(t, ServerOpts{Env: map[string]string{"TR_E2E_PRESET_BASE_URL": stub.InternalURL + "/raw/" + ranges}})
 	setTrustedProxies(t, s, []string{"private"})
 	deadline := time.Now().Add(60 * time.Second)
@@ -600,6 +604,7 @@ func TestPresetIPLists(t *testing.T) {
 // use.
 func TestCustomIPLists(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes the trusted proxies and lists every custom IP list.
 	s := StartServer(t, ServerOpts{})
 	setTrustedProxies(t, s, []string{"private"})
 
@@ -750,7 +755,7 @@ type parsedRanges struct {
 // of pasted text in any common layout, invalid lines with their numbers, duplicates and limits.
 func TestIPRangeParse(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	parse := func(t *testing.T, text string) parsedRanges {
 		t.Helper()
 		var out parsedRanges
@@ -828,6 +833,7 @@ func TestIPRangeParse(t *testing.T) {
 // resolves them at startup and reports them as env_lists.
 func TestTrustedProxyEnvList(t *testing.T) {
 	t.Parallel()
+	// Its own server: it sets TR_TRUSTED_PROXIES.
 	s := StartServer(t, ServerOpts{Env: map[string]string{"TR_TRUSTED_PROXIES": "private,list:cloudflare"}})
 	var trusted trustedLists
 	s.MustAPI(t, http.MethodGet, "/api/network/trusted-proxies", nil, s.Admin(), &trusted)

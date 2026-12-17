@@ -79,7 +79,7 @@ func pyGetPage(t *testing.T, s *Server, repo, n string, auth Auth) (int, pyPage)
 func TestPyPI(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("py")
 		s.CreateRepo(t, repo, "pypi", false, nil)
 		writer, writerPass := RandName("writer"), randHex(12)
@@ -145,7 +145,7 @@ twine upload --non-interactive --repository-url "$URL" dist/*
 func TestPyPIProtocol(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("py")
 		s.CreateRepo(t, repo, "pypi", false, nil)
 		writer, writerPass := RandName("writer"), randHex(12)
@@ -328,7 +328,7 @@ func TestPyPIProtocol(t *testing.T) {
 func TestPyPIProxyGroup(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		proxy, hosted, group := RandName("pypi-org"), RandName("py"), RandName("py-all")
 		s.CreateProxy(t, proxy, "pypi", true, map[string]any{"remote_url": "https://pypi.org/"}, false)
 		s.CreateRepo(t, hosted, "pypi", true, nil)

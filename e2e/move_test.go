@@ -186,6 +186,7 @@ func TestStorageMove(t *testing.T) {
 	t.Run("fs-to-seaweedfs", func(t *testing.T) {
 		tg := StartSeaweedFS(t)
 		vol := NewDataVolume(t)
+		// Its own server: it moves the store.
 		s := StartServer(t, ServerOpts{DataVolume: vol})
 		moveContent(t, s, moveS3Patch(tg), "s3",
 			func(t *testing.T) map[string]string { return FSBlobs(t, vol) },
@@ -195,6 +196,7 @@ func TestStorageMove(t *testing.T) {
 	t.Run("seaweedfs-to-fs", func(t *testing.T) {
 		tg := StartSeaweedFS(t)
 		vol := NewDataVolume(t)
+		// Its own server: it moves the store.
 		s := StartServer(t, ServerOpts{DataVolume: vol})
 		// The probe of the target answers ok; a server without assets then switches at once, no
 		// move starts, and the settings list holds no S3 secret.
@@ -300,6 +302,7 @@ func TestStorageMoveRetry(t *testing.T) {
 	t.Parallel()
 	tg := StartSeaweedFS(t)
 	vol := NewDataVolume(t)
+	// Its own server: it moves the store.
 	s := StartServer(t, ServerOpts{DataVolume: vol})
 	admin := s.Admin()
 	repo := RandName("raw")
@@ -472,6 +475,7 @@ func TestStorageMoveRestart(t *testing.T) {
 	t.Parallel()
 	tg := StartOwnSeaweedFS(t)
 	vol := NewDataVolume(t)
+	// Its own server: it moves the store, restarts the server and reads its log.
 	s := StartServer(t, ServerOpts{DataVolume: vol})
 	repo := RandName("raw")
 	s.CreateRepo(t, repo, "raw", false, nil)
@@ -504,6 +508,7 @@ func TestStorageMoveCancel(t *testing.T) {
 	t.Parallel()
 	tg := StartOwnSeaweedFS(t)
 	vol := NewDataVolume(t)
+	// Its own server: it moves the store.
 	s := StartServer(t, ServerOpts{DataVolume: vol})
 	repo := RandName("raw")
 	s.CreateRepo(t, repo, "raw", false, nil)

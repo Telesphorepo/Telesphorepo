@@ -63,7 +63,7 @@ func npmMust(t *testing.T, image, what, script string, files []ContainerFile) st
 func TestNPM(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("npm")
 		s.CreateRepo(t, repo, "npm", false, nil)
 		writer, pass := RandName("writer"), randHex(12)
@@ -126,7 +126,7 @@ if npm publish --force 2>/tmp/forced.log; then echo FORCED_ACCEPTED; else echo F
 func TestNPMRegistry(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		hosted, proxy, group := RandName("npm"), RandName("npmjs"), RandName("npmall")
 		s.CreateRepo(t, hosted, "npm", false, nil)
 		s.MustAPI(t, http.MethodPost, "/api/repos", map[string]any{"name": proxy, "format": "npm", "anonymous_read": true,

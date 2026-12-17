@@ -19,6 +19,7 @@ import (
 // of Activity shows raw; and the log records the actions of the services.
 func TestAuditActions(t *testing.T) {
 	t.Parallel()
+	// Its own server: it reads the whole audit log.
 	s := StartServer(t, ServerOpts{})
 	var actions []struct {
 		ID        string `json:"id"`
@@ -120,6 +121,7 @@ func TestSSOStartupGuard(t *testing.T) {
 		rand.Read(b)
 		return base64.StdEncoding.EncodeToString(b)
 	}
+	// Its own server: it sets its master key and changes the oidc and signin settings.
 	s := StartServer(t, ServerOpts{DataVolume: vol, Env: map[string]string{"TR_MASTER_KEY": key()}})
 
 	// The server serves the discovery document of its own issuer from a public raw repo.
@@ -163,6 +165,7 @@ func TestSSOStartupGuard(t *testing.T) {
 		t.Fatalf("stop the first server: %v", err)
 	}
 	// The second server runs with cookie.secure at its default: its sign-in cookies are Secure.
+	// Its own server: it starts on the data volume of the first with another master key.
 	s2 := StartServer(t, ServerOpts{DataVolume: vol, Env: map[string]string{"TR_MASTER_KEY": key(), "TR_COOKIE_SECURE": ""}})
 	s2.MustAPI(t, http.MethodGet, "/api/auth/config", nil, nil, &cfg)
 	if cfg.OIDC || cfg.PasswordLogin != "all" {

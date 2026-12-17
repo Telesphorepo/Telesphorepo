@@ -46,6 +46,7 @@ func redirectsOf(t *testing.T, s *Server, repo string) []redirectJSON {
 func TestRepoRedirects(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: it reads the Docker catalog of every image of the server.
 		s := StartServer(t, opts)
 		writer, pass := RandName("writer"), randHex(12)
 		s.CreateUser(t, writer, pass)

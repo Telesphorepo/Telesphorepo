@@ -66,6 +66,7 @@ func TestMigrations(t *testing.T) {
 	})
 
 	vol := NewDataVolume(t)
+	// Its own server: it runs older and newer server builds on one data volume and reads the log.
 	first := StartServer(t, ServerOpts{DataVolume: vol, Files: []ContainerFile{ServerBinary(older)}})
 	repo, user, pass := RandName("mig"), RandName("migu"), "migration-pass-1"
 	first.CreateRepo(t, repo, "raw", false, nil)
@@ -93,6 +94,7 @@ func TestMigrations(t *testing.T) {
 		}
 	}
 
+	// Its own server: the newer build on the same data volume.
 	second := StartServer(t, ServerOpts{DataVolume: vol, Files: []ContainerFile{ServerBinary(newer)}})
 	// The newer build applies the probe and nothing else: no core or module migration again.
 	logs := second.Logs(t)
@@ -120,6 +122,7 @@ func TestMigrations(t *testing.T) {
 	wantRefusal(t, vol, edited, "core", names[0])
 	wantRefusal(t, vol, older, "core migration "+version)
 
+	// Its own server: the newer build on the same data volume again.
 	third := StartServer(t, ServerOpts{DataVolume: vol, Files: []ContainerFile{ServerBinary(newer)}})
 	if logs := third.Logs(t); len(appliedMigrations(logs)) != 0 {
 		t.Fatalf("the newer build applied %v on its own database:\n%s", appliedMigrations(logs), logs)

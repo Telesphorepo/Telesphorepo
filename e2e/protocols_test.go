@@ -60,7 +60,7 @@ func TestServerProtocols(t *testing.T) {
 
 	t.Run("h2c", func(t *testing.T) {
 		t.Parallel()
-		s := StartServer(t, ServerOpts{})
+		s := SharedServer(t)
 		var p http.Protocols
 		p.SetUnencryptedHTTP2(true)
 		if v := protoMajor(t, &http.Transport{Protocols: &p}, s.URL); v != 2 {
@@ -72,6 +72,7 @@ func TestServerProtocols(t *testing.T) {
 		t.Parallel()
 		alias := RandName("tls")
 		cert, key := selfSigned(t, alias)
+		// Its own server: it serves HTTPS with a certificate of its own.
 		ts := StartServer(t, ServerOpts{Alias: alias, TLS: true,
 			Env:   map[string]string{"TR_TLS_CERT_FILE": "/tls/cert.pem", "TR_TLS_KEY_FILE": "/tls/key.pem"},
 			Files: []ContainerFile{{Path: "/tls/cert.pem", Content: cert}, {Path: "/tls/key.pem", Content: key}}})

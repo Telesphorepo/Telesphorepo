@@ -47,6 +47,7 @@ func pngOf(t *testing.T, w, h int) []byte {
 // The server refuses an SVG, an oversize file and an image too large on its long side.
 func TestIdentity(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes server_name and the logo.
 	s := StartServer(t, ServerOpts{})
 
 	def := getIdentity(t, s)

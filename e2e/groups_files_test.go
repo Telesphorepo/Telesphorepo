@@ -121,8 +121,9 @@ func sameTree(t *testing.T, what string, got, want []treeNode) {
 func TestGroupFiles(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: the remote of the proxy, never the server that proxies it.
 		remote := StartServer(t, ServerOpts{})
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 
 		const base = "com/e2e/merge/"
 		shared := base + "shared/1.0/shared-1.0.txt"
@@ -465,8 +466,9 @@ func walkVersions(t *testing.T, s *Server, repo, dir string, limit int, auth Aut
 func TestGroupVersions(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: the remote of the proxy, never the server that proxies it.
 		remote := StartServer(t, ServerOpts{})
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 
 		const art = "com/e2e/gv/lib/"
 		put := func(srv *Server, auth Auth, repo, v string) {
@@ -808,7 +810,7 @@ func walkBuilds(t *testing.T, s *Server, repo, dir, v string, limit int, auth Au
 func TestGroupSnapshotBuilds(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		const art = "com/e2e/snap/lib/"
 		const v = "1.0-SNAPSHOT"
 		dir := art + v + "/"
@@ -971,8 +973,9 @@ func gfNPMPublish(t *testing.T, s *Server, repo, name, version string) []byte {
 func TestGroupNPMProxyOwner(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
+		// Its own server: the remote of the proxy, never the server that proxies it.
 		remote := StartServer(t, ServerOpts{})
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		pkg, other := RandName("shared"), RandName("other")
 
 		up := RandName("upstream")

@@ -163,6 +163,7 @@ func ssoMeOf(t *testing.T, s *Server, jar http.CookieJar) ssoMe {
 func TestOIDC(t *testing.T) {
 	t.Parallel()
 	kc := newKeycloak(t)
+	// Its own server: it sets the OIDC provider, changes the oidc settings and makes failed sign-ins.
 	s := StartServer(t, ServerOpts{Env: map[string]string{
 		"TR_OIDC_ISSUER":        kc.Issuer,
 		"TR_OIDC_CLIENT_ID":     kcClientID,

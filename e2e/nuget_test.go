@@ -194,7 +194,7 @@ func nugetSearch(t *testing.T, s *Server, repo, q string, auth Auth) []string {
 func TestNuGet(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("nuget")
 		s.CreateRepo(t, repo, "nuget", false, nil)
 		writer, writerPass := RandName("writer"), randHex(12)
@@ -297,7 +297,7 @@ dotnet nuget delete %[1]s 1.1.0 --source tr --api-key "$API_KEY" --non-interacti
 func TestNuGetProxyGroup(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		proxy, hosted, group := RandName("nugetorg"), RandName("nuget"), RandName("nugetall")
 		s.CreateProxy(t, proxy, "nuget", true, map[string]any{"remote_url": "https://api.nuget.org/v3/index.json"}, false)
 		s.CreateRepo(t, hosted, "nuget", false, nil)

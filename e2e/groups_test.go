@@ -58,7 +58,7 @@ func mavenPut(t *testing.T, s *Server, user, repo, path string, body []byte) {
 func TestGroups(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		rel, snap := RandName("releases"), RandName("snapshots")
 		s.CreateRepo(t, rel, "maven", true, nil)
 		s.CreateRepo(t, snap, "maven", true, nil)
@@ -193,7 +193,7 @@ func TestGroups(t *testing.T) {
 				t.Fatalf("PUT to the group: status %d, Allow %q: %s, want 405, Allow GET, HEAD and code read_only_kind", resp.StatusCode, resp.Header.Get("Allow"), b)
 			}
 		}
-		if st, b := s.ManualSession(t, s.Admin(), s.AdminUser, grp); st != http.StatusConflict {
+		if st, b := s.ManualSession(t, s.LoginTOTP(t, writer), writer, grp); st != http.StatusConflict {
 			t.Fatalf("manual publish session for a group: status %d, want 409: %s", st, b)
 		}
 

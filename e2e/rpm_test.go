@@ -28,7 +28,7 @@ func TestRPM(t *testing.T) {
 	t.Parallel()
 	pkgs := buildRPMPackages(t)
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("rpm")
 		s.CreateRepo(t, repo, "rpm", false, nil)
 		writer, writerPass := RandName("writer"), randHex(12)
@@ -97,7 +97,7 @@ func TestRPM(t *testing.T) {
 func TestRPMRules(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("rpm")
 		s.CreateRepo(t, repo, "rpm", true, nil)
 		s.WaitDebianIndexed(t, repo)
@@ -235,7 +235,7 @@ func TestRPMSigning(t *testing.T) {
 	t.Parallel()
 	pkgs := buildRPMPackages(t)
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		repo := RandName("rpm")
 		s.CreateRepo(t, repo, "rpm", true, nil)
 		before := rpmMustUpload(t, s, repo, pkgs.anchor10, s.PublishAuth(t, s.AdminUser, repo), "e2e-anchor", "1.0.0-1", "x86_64")

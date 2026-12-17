@@ -12,6 +12,7 @@ import (
 // second factor, a session alone never changes the password, and a publish token has an end.
 func TestPermissionsStayInTheirBounds(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes publish.session_max_age and enrolls with the device flow.
 	s := StartServer(t, ServerOpts{})
 	pub, priv, grp, prx, deb := RandName("pub"), RandName("priv"), RandName("grp"), RandName("prx"), RandName("deb")
 	s.CreateRepo(t, pub, "maven", true, nil)

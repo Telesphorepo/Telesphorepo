@@ -29,6 +29,7 @@ type permRoute struct {
 // the refusal code session.
 func TestServerPermissions(t *testing.T) {
 	t.Parallel()
+	// Its own server: its holders change settings and the logo.
 	s := StartServer(t, ServerOpts{})
 	repo := RandName("perm")
 	s.CreateRepo(t, repo, "raw", false, nil)
@@ -154,6 +155,7 @@ func TestServerPermissions(t *testing.T) {
 // every repository of it.
 func TestPipelinesPermission(t *testing.T) {
 	t.Parallel()
+	// Its own server: it counts every pipeline of the server.
 	s := StartServer(t, ServerOpts{})
 	mine, other, also := RandName("mine"), RandName("other"), RandName("also")
 	s.CreateRepo(t, mine, "raw", false, nil)
@@ -284,7 +286,7 @@ func TestPipelinesPermission(t *testing.T) {
 // /api/users takes the same text.
 func TestPeoplePicker(t *testing.T) {
 	t.Parallel()
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	repo := RandName("pick")
 	s.CreateRepo(t, repo, "raw", false, nil)
 	base := "pick" + randHex(3)

@@ -17,6 +17,7 @@ import (
 // host that the server does not answer for gets 421, except /healthz.
 func TestRepoDomains(t *testing.T) {
 	t.Parallel()
+	// Its own server: it changes repo_domains, alias_domains and docker.upload_url.
 	s := StartServer(t, ServerOpts{})
 	pub, priv, mvn := RandName("updates"), RandName("private"), RandName("maven")
 	s.CreateRepo(t, pub, "raw", true, nil)
@@ -185,6 +186,7 @@ func TestRepoDomains(t *testing.T) {
 	t.Run("the base URL host in TR_REPO_DOMAINS", func(t *testing.T) {
 		alias := RandName("repo") + ".test"
 		line := alias + "=" + RandName("files")
+		// Its own server: it sets its alias and TR_REPO_DOMAINS, and reads the server log.
 		o := StartServer(t, ServerOpts{Alias: alias, Env: map[string]string{"TR_REPO_DOMAINS": line}})
 		req := o.NewRequest(t, http.MethodGet, "/", nil)
 		req.Host = alias + ":8080"
