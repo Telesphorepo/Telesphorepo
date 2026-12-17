@@ -5,6 +5,7 @@
 // reach the origin.
 
 import {
+  type CacheTimes,
   type Caller,
   type Config,
   type CopyMessage,
@@ -25,12 +26,13 @@ import {
   parseCaller,
   repoObject,
   rights,
+  timesOf,
 } from "./access";
 import { CHECK_PATH, PROBE_PATH, check, probe } from "./check";
 import { copy } from "./copy";
 import { gap } from "./gap";
 import { immutable, immutableBy } from "./glob";
-import { type Pointer, parsePointer, serve } from "./serve";
+import { type Pointer, type ServeOptions, cacheControl, etagMatch, parsePointer, serve } from "./serve";
 import { OVERRIDE_HEADER, PASS_HEADER, REGION_HEADER, type Override, parseOverride, passValid } from "./speedtest";
 import { pacmanPath, parseTarget, rawPath } from "./shapes";
 
@@ -274,6 +276,159 @@ async function pointer(env: Env, b: Bucket, repo: RepoObject, path: string, cach
   return l;
 }
 
+// blobOf returns the blob reader of ServeOptions for the blob sha256: from bucket near, then home.
+// read, when given, learns the time to the headers of the read that found it.
+function blobOf(env: Env, near: Bucket, home: Bucket, sha256: string, read?: (ms: number, hint: string) => void): ServeOptions["blob"] {
+  return async (range) => {
+    const key = blobKey(env, sha256);
+    const t = Date.now();
+    for (const b of near.r2 === env.HOME ? [home] : [near, home]) {
+      const body = await b.r2.get(key, range ? { range } : undefined);
+      if (body) {
+        read?.(Date.now() - t, b.hint);
+        return { body, hint: b.hint };
+      }
+    }
+    return null;
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Copies of changeable files
+
+// A copy is the whole 200 answer of a changeable path of a public, non-group repo, kept in the
+// Cache API of the data center by host, repo id and path. x-edge-stored is the time of the pointer
+// read whose bytes it holds, and its age against the repo's times now decides, so a lowered time
+// applies at once: younger than fresh it is the answer; within fresh + stale it is the answer while
+// the Worker reads the pointer again in the background. Nothing purges it: a changed file shows
+// after fresh, the bound that the server's Cache-Control gives every other cache. The Cache API
+// keeps it for fresh + stale.
+
+// COPY_MAX is the largest file that gets a copy: the object limit of the Cache API (512 MB).
+const COPY_MAX = 512_000_000;
+
+// KEEP_MS: a put of a copy holds its key in the isolate this long, so a burst of reads of a stale
+// or missing copy reads R2 once.
+const KEEP_MS = 30_000;
+const putting = new Map<string, number>(); // key URL -> start of the put (ms since the epoch)
+
+interface Copy {
+  key: Request;
+  state: "fresh" | "stale" | "none"; // none: no copy, or one older than fresh + stale
+  hit: Response | null; // the copy while fresh or stale, its body unread
+  etag: string | null; // the ETag of the copy found, expired or not
+  age: number; // ms since its pointer read
+}
+
+// copyAnswers reports whether the copy may answer a request with headers h: a plain GET, or one
+// with an If-None-Match (304 for the copy's ETag). A range or another condition reads the pointer.
+function copyAnswers(h: Headers): boolean {
+  if (h.has("If-Match") || h.has("If-Unmodified-Since")) return false;
+  if ((h.get("If-None-Match") ?? "") !== "") return true;
+  return !h.has("Range") && !h.has("If-Range") && !h.has("If-Modified-Since");
+}
+
+// copyOf looks up the copy of path in repo on host, with the repo's times t.
+async function copyOf(env: Env, host: string, repo: RepoObject, path: string, t: CacheTimes): Promise<Copy> {
+  const key = new Request(`https://${host}/.telesphorepo-edge/${keyPrefix(env)}v1/answers/${repo.id}/${await sha256Hex(path)}`);
+  const none: Copy = { key, state: "none", hit: null, etag: null, age: 0 };
+  let hit: Response | undefined;
+  try {
+    hit = await caches.default.match(key);
+  } catch {
+    return none; // A Cache API failure reads the pointer.
+  }
+  if (!hit) return none;
+  const stored = Number(hit.headers.get("x-edge-stored"));
+  const etag = hit.headers.get("ETag");
+  if (hit.status !== 200 || !Number.isFinite(stored) || etag === null) {
+    await hit.body?.cancel();
+    return none;
+  }
+  const age = Math.max(0, Date.now() - stored);
+  const state = age < t.fresh * 1000 ? "fresh" : age < (t.fresh + t.stale) * 1000 ? "stale" : "none";
+  if (state === "none") await hit.body?.cancel();
+  return { key, state, hit: state === "none" ? null : hit, etag, age };
+}
+
+// fromCopy answers request from the copy hit, as serve() answers from a pointer, with the
+// Cache-Control cc and the server version of now, and the copy's Age: 200, or 304 for an
+// If-None-Match of its ETag. null: an If-None-Match of another version, which the pointer answers.
+async function fromCopy(request: Request, hit: Response, age: number, cc: string, version: string): Promise<Response | null> {
+  const h = new Headers(hit.headers);
+  for (const name of ["x-edge-stored", "CF-Cache-Status", "Expires"]) h.delete(name);
+  h.set("Cache-Control", cc);
+  h.set("Telesphorepo-Version", version);
+  h.set("Age", String(Math.floor(age / 1000)));
+  const inm = request.headers.get("If-None-Match") ?? "";
+  if (inm === "") return new Response(hit.body, { status: 200, headers: h });
+  await hit.body?.cancel();
+  if (!etagMatch(inm, h.get("ETag") ?? "")) return null;
+  h.delete("Accept-Ranges");
+  h.delete("Content-Length");
+  return new Response(null, { status: 304, headers: h });
+}
+
+// keep runs work, a put of the copy under key, after the answer, unless a put of that key that
+// this isolate started is still running.
+function keep(ctx: ExecutionContext, key: Request, work: () => Promise<void>): void {
+  const now = Date.now();
+  const since = putting.get(key.url);
+  if (since !== undefined && now - since < KEEP_MS) return;
+  if (putting.size >= 1000) putting.clear();
+  putting.set(key.url, now);
+  ctx.waitUntil(
+    work()
+      .catch(() => {
+        // Not kept: a later read tries again.
+      })
+      .finally(() => {
+        if (putting.get(key.url) === now) putting.delete(key.url);
+      }),
+  );
+}
+
+// Keeping is what a put of the copy of one path needs besides its pointer: the copy's key and
+// time in the Cache API (fresh + stale, seconds), the buckets of its blob and the answer's options.
+interface Keeping {
+  env: Env;
+  key: Request;
+  ttl: number;
+  near: Bucket;
+  home: Bucket;
+  version: string;
+  oci: boolean;
+}
+
+// keepCopy puts the whole answer of pointer p, read at stored (ms), as the copy. A file over
+// COPY_MAX, or a blob that does not read whole, deletes the copy instead.
+async function keepCopy(k: Keeping, p: Pointer, stored: number): Promise<void> {
+  const o: ServeOptions = { cacheControl: null, version: k.version, oci: k.oci, pointerHint: k.home.hint, blob: blobOf(k.env, k.near, k.home, p.sha256) };
+  const full = p.size <= COPY_MAX ? await serve(new Request(k.key.url), p, o) : null;
+  if (!full || full.status !== 200) {
+    await full?.body?.cancel();
+    await caches.default.delete(k.key);
+    return;
+  }
+  const headers = new Headers(full.headers);
+  headers.set("Cache-Control", "max-age=" + k.ttl);
+  headers.set("x-edge-stored", String(stored));
+  await caches.default.put(k.key, new Response(full.body, { status: 200, headers }));
+}
+
+// refreshCopy reads the pointer of path in repo (in home: the path can change) and puts its answer
+// as the copy, or deletes the copy when the pointer does not serve (gone, pending, or not this
+// repo's).
+async function refreshCopy(k: Keeping, repo: RepoObject, path: string): Promise<void> {
+  const started = Date.now();
+  const l = await pointer(k.env, k.home, repo, path, null);
+  if (l.kind !== "hit") {
+    await caches.default.delete(k.key);
+    return;
+  }
+  await keepCopy(k, l.pointer, started);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The edge answer
 
@@ -378,6 +533,37 @@ async function edge(request: Request, env: Env, ctx: ExecutionContext, override:
     : immutable(target.path, target.format.immutable, target.format.mutable);
   const home: Bucket = { hint: config.homeHint, name: config.homeBucket, r2: env.HOME };
   const at = imm ? near : home; // the bucket of the pointer
+  // The Cache-Control that the server sends: private, or the repo's times for the path's class
+  // (none while config.json or the repo object carries no times that parse).
+  const times = timesOf(config, repo);
+  const cc = repo.private ? "private" : times ? cacheControl(times, imm) : null;
+  const oci = target.format.shape === "oci";
+
+  // A GET of a changeable path of a public, non-group repo goes through the Worker's copy, unless
+  // the speed test picked the bucket to time.
+  let copy: Copy | null = null;
+  let keeping: Keeping | null = null;
+  if (
+    request.method === "GET" && repo.kind !== "group" && !repo.private && !imm && !picked &&
+    times && times.fresh + times.stale > 0 && cc !== null && copyAnswers(request.headers)
+  ) {
+    copy = await copyOf(env, url.hostname.toLowerCase(), repo, target.path, times);
+    keeping = { env, key: copy.key, ttl: times.fresh + times.stale, near, home, version: config.serverVersion, oci };
+    const answer = copy.hit ? await fromCopy(request, copy.hit, copy.age, cc, config.serverVersion) : null;
+    if (answer) {
+      if (copy.state === "stale") {
+        const k = keeping;
+        keep(ctx, k.key, () => refreshCopy(k, repo, target.path));
+      }
+      step("copy", copy.state);
+      answer.headers.set("Server-Timing", steps.join(", "));
+      if (r.seen) noteSeen(env, ctx, r.seen);
+      return answer;
+    }
+    // No copy younger than fresh + stale, or an If-None-Match of another version: the pointer
+    // answers, and puts the copy below.
+    step("copy", copy.hit ? "etag" : "miss");
+  }
 
   const started = Date.now();
   let found: { repo: RepoObject; pointer: Pointer } | null;
@@ -391,32 +577,30 @@ async function edge(request: Request, env: Env, ctx: ExecutionContext, override:
     found = l.kind === "hit" ? { repo, pointer: l.pointer } : null;
     fromCache = l.kind === "hit" && l.cached;
   }
-  if (!found) return null;
+  if (!found) {
+    // A pointer gone or pending ends the copy too.
+    if (copy && copy.etag !== null) ctx.waitUntil(caches.default.delete(copy.key).catch(() => false));
+    return null;
+  }
   const pointerMs = Date.now() - started;
   step("pointer", fromCache ? "cache" : "r2");
 
   const p = found.pointer;
   let blobRead: { ms: number; hint: string } | null = null;
   const answer = await serve(request, p, {
-    private: repo.private,
+    cacheControl: cc,
     version: config.serverVersion,
-    oci: target.format.shape === "oci",
+    oci,
     pointerHint: at.hint,
-    blob: async (range) => {
-      const key = blobKey(env, p.sha256);
-      const t = Date.now();
-      for (const b of near.r2 === env.HOME ? [home] : [near, home]) {
-        const body = await b.r2.get(key, range ? { range } : undefined);
-        if (body) {
-          blobRead = { ms: Date.now() - t, hint: b.hint };
-          return { body, hint: b.hint };
-        }
-      }
-      return null;
-    },
+    blob: blobOf(env, near, home, p.sha256, (ms, hint) => (blobRead = { ms, hint })),
   });
   if (answer && r.seen) noteSeen(env, ctx, r.seen);
   if (!answer) return null;
+  // The pointer's answer becomes the copy, unless the copy is fresh and holds the same bytes.
+  if (copy && keeping && (copy.state !== "fresh" || copy.etag !== `"${p.sha256}"`)) {
+    const k = keeping;
+    keep(ctx, k.key, () => keepCopy(k, p, started));
+  }
   // The time to the headers of each bucket read; the body streams after.
   const read = blobRead as { ms: number; hint: string } | null;
   if (picked && override) {

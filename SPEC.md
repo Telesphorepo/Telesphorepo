@@ -1805,16 +1805,20 @@ member is `guarded`. The Worker walks members in order: skips one the caller may
 the bearer's scopes, as `Principal.InGroup`), serves the first with a pointer, skips a hosted member
 without one, and passes at a pending pointer or a proxy member without one.
 
-A GET of a changeable path of a public, non-group repo also goes through the Worker's copy, kept
-in the Cache API by host, repo id and path and expiring by its own clock (`x-edge-expires`, as
-the pointer cache), with the times of the repo object's `cache` over those of `config.json`: a
-copy younger than `fresh` answers; one within `fresh + stale` answers while `ctx.waitUntil` reads
-the pointer and the blob and puts the new copy (or deletes the copy when the pointer is gone);
-otherwise the Worker serves as above and puts the copy when `fresh + stale > 0`. Nothing purges
+A GET of a changeable path of a public, non-group repo also goes through the Worker's copy
+(`edge/src/index.ts`, Copies of changeable files): the whole answer in the Cache API, by host,
+repo id and path, with the time of the pointer read whose bytes it holds (`x-edge-stored`). Its
+age is judged by the times of now (the repo object's `cache` over those of `config.json`), so a
+lowered time applies at once: younger than `fresh` it answers; within `fresh + stale` it answers
+while `ctx.waitUntil` reads the pointer and the blob and puts the new copy (or deletes the copy
+when the pointer is gone or pending); otherwise the Worker serves as above and, when
+`fresh + stale > 0`, puts the copy in `waitUntil` from a second blob read, so the answer never
+waits on the put (files up to the Cache API's 512 MB). Its answers carry `Age`. Nothing purges
 it, so a changed or deleted file shows at the edge after `fresh`, on the next read: the bound the
-header gives every other cache, and what keeps a repo with few readers warm. A range or a
-conditional GET uses the copy only when it can answer from it (an `If-None-Match` of its ETag
-gives 304).
+header gives every other cache, and what keeps a repo with few readers warm. Only a plain GET or
+one with `If-None-Match` uses it (304 for its ETag; another ETag reads the pointer, whose answer
+replaces the copy); a range, another condition and the speed test's pick of a bucket read the
+pointer.
 
 Access objects and `config.json` go through isolate memory and the Cache API for `edge.access_ttl`
 (0: read home every request), so a revocation reaches the edge within that time plus the outbox

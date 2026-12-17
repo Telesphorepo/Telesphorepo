@@ -5,7 +5,9 @@
 // `requires`, the requests that read the object for `needs`. The list only grows.
 
 // repo-domains: a request on a host of config.json `domains` reads the format route of its repo.
-export const FEATURES: readonly string[] = ["repo-domains"];
+// cache-headers: a public file gets the Cache-Control of the cache times of config.json and its repo
+// object, and a changeable one is answered from the Worker's copy (index.ts).
+export const FEATURES: readonly string[] = ["repo-domains", "cache-headers"];
 
 const known = new Set(FEATURES);
 

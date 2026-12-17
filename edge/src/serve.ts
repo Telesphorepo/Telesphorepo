@@ -2,6 +2,7 @@
 // HEAD and 304 (section 5 of the edge spec). An answer that the origin gives differently (416)
 // returns null, and the request goes to the origin.
 
+import type { CacheTimes } from "./access";
 import { knows } from "./features";
 
 export interface Pointer {
@@ -68,7 +69,16 @@ export function inline(ct: string): boolean {
   return mediaType(ct) === "text/plain";
 }
 
-function etagMatch(header: string, etag: string): boolean {
+// cacheControl is cachecontrol.Policy.Header: the Cache-Control of a stored file of a public repo
+// with times t, by the class of its path. A time of 0 asks every time; it never says immutable.
+export function cacheControl(t: CacheTimes, immutable: boolean): string {
+  if (immutable) return t.fixed > 0 ? "public, max-age=" + t.fixed : "public, no-cache";
+  if (t.fresh === 0 && t.stale === 0) return "public, no-cache";
+  if (t.stale === 0) return "public, max-age=" + t.fresh;
+  return `public, max-age=${t.fresh}, stale-while-revalidate=${t.stale}`;
+}
+
+export function etagMatch(header: string, etag: string): boolean {
   for (let t of header.split(",")) {
     t = t.trim();
     if (t.startsWith("W/")) t = t.slice(2);
@@ -123,7 +133,9 @@ export function byteRange(h: Headers, size: number, etag: string): Range {
 }
 
 export interface ServeOptions {
-  private: boolean;
+  // cacheControl is the Cache-Control that the server sends: private for a repo that not everyone
+  // reads, cacheControl() for a public one; null for none.
+  cacheControl: string | null;
   version: string;
   oci: boolean;
   // pointerHint is the hint of the bucket that held the pointer.
@@ -151,7 +163,7 @@ export async function serve(request: Request, p: Pointer, o: ServeOptions): Prom
   h.set("ETag", etag);
   h.set("Last-Modified", new Date(p.mod * 1000).toUTCString());
   h.set("Telesphorepo-Version", o.version);
-  if (o.private) h.set("Cache-Control", "private");
+  if (o.cacheControl !== null) h.set("Cache-Control", o.cacheControl);
   const mark = (hint: string) => h.set("Telesphorepo-Edge", "hit; region=" + hint);
 
   const inm = request.headers.get("If-None-Match");

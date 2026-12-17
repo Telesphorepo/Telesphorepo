@@ -93,7 +93,22 @@ export interface Config {
   // pointerCache: the pointers of immutable paths are cached for ttl seconds under generation gen,
   // on the hosts (lower case) whose copies the server purges; null: every pointer read goes to R2.
   pointerCache: { ttl: number; gen: number; hosts: Set<string> } | null;
+  // cache: the server's cache times; null when config.json carries none that parse (an older
+  // server): the Worker sends no Cache-Control on a public file and keeps no copy.
+  cache: CacheTimes | null;
 }
+
+// CacheTimes are the times of the Cache-Control of a stored file of a public repo
+// (internal/cachecontrol), in whole seconds: fresh and stale for a path that can change, fixed for
+// an immutable one.
+export interface CacheTimes {
+  fresh: number;
+  stale: number;
+  fixed: number;
+}
+
+const CACHE_KEYS = ["fresh", "stale", "fixed"] as const;
+const isSeconds = (v: unknown): v is number => isInt(v) && v >= 0;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string");
@@ -188,6 +203,8 @@ export function parseConfig(v: unknown): Config | null {
   if (isObj(pc) && isInt(pc.ttl) && pc.ttl >= 1 && isInt(pc.gen) && isStrs(pc.hosts)) {
     pointerCache = { ttl: pc.ttl, gen: pc.gen, hosts: new Set(pc.hosts.map((h) => h.toLowerCase())) };
   }
+  const c = v.cache;
+  const cache = isObj(c) && CACHE_KEYS.every((k) => isSeconds(c[k])) ? { fresh: c.fresh as number, stale: c.stale as number, fixed: c.fixed as number } : null;
   return {
     serverVersion: typeof v.server_version === "string" ? v.server_version : "",
     serves: knows(v.requires),
@@ -201,6 +218,7 @@ export function parseConfig(v: unknown): Config | null {
     regions,
     domains,
     pointerCache,
+    cache,
   };
 }
 
@@ -360,6 +378,16 @@ export interface RepoObject {
   // paths classifies the repo's paths in place of the format's globs: [glob, immutable], the
   // first match decides. null: the format's globs.
   paths: [string, boolean][] | null;
+  // cache: the times of the repo field cache, which replace those of config.json; {} when it sets
+  // none. null when it does not parse: the Worker sends no Cache-Control for the repo and keeps no
+  // copy of it.
+  cache: Partial<CacheTimes> | null;
+}
+
+// timesOf returns the cache times of repo: config.json's, with those of the repo object over them;
+// null when either does not parse.
+export function timesOf(config: Config, repo: RepoObject): CacheTimes | null {
+  return config.cache && repo.cache ? { ...config.cache, ...repo.cache } : null;
 }
 
 interface UserObject {
@@ -408,7 +436,21 @@ export async function repoObject(objects: Objects, name: string): Promise<RepoOb
   if (!isStrs(members)) return null;
   const paths = v.paths === undefined || v.paths === null ? null : v.paths;
   if (paths !== null && !isRules(paths)) return null;
-  return { id: v.id, name, format: v.format, kind: v.kind, anon: v.anon, private: v.private, guarded: v.guarded, members, paths };
+  return { id: v.id, name, format: v.format, kind: v.kind, anon: v.anon, private: v.private, guarded: v.guarded, members, paths, cache: cacheOverride(v.cache) };
+}
+
+// cacheOverride reads the cache of a repo object: the times it sets, each whole seconds, 0 or more.
+function cacheOverride(v: unknown): Partial<CacheTimes> | null {
+  if (v === undefined || v === null) return {};
+  if (!isObj(v)) return null;
+  const out: Partial<CacheTimes> = {};
+  for (const k of CACHE_KEYS) {
+    const t = v[k];
+    if (t === undefined || t === null) continue;
+    if (!isSeconds(t)) return null;
+    out[k] = t;
+  }
+  return out;
 }
 
 const isRules = (v: unknown): v is [string, boolean][] =>
