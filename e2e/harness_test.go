@@ -421,9 +421,26 @@ func (s *Server) Exec(t testing.TB, stdin string, args ...string) (int, string) 
 // a free host port for each container, and two containers that start at the same moment can get
 // the same port: the second start fails with "address already in use". runContainer removes that
 // container and starts it again, up to five times.
+// startSlots is how many containers start at once. Docker Desktop answers its API too late
+// while dozens of containers start and wait to be ready together, and the wait then fails
+// ("get state: context deadline exceeded"); a CI runner starts at most its -parallel (8).
+var startSlots = make(chan struct{}, 8)
+
+// runLimited starts a container in one of the startSlots: it waits for a free slot, then holds it
+// until the container is ready or failed. Every container of the suite starts through it.
+func runLimited(ctx context.Context, image string, opts ...testcontainers.ContainerCustomizer) (*testcontainers.DockerContainer, error) {
+	select {
+	case startSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-startSlots }()
+	return testcontainers.Run(ctx, image, opts...)
+}
+
 func runContainer(ctx context.Context, image string, opts ...testcontainers.ContainerCustomizer) (*testcontainers.DockerContainer, error) {
 	for attempt := 1; ; attempt++ {
-		c, err := testcontainers.Run(ctx, image, opts...)
+		c, err := runLimited(ctx, image, opts...)
 		if err == nil || attempt == 5 || !strings.Contains(err.Error(), "address already in use") {
 			return c, err
 		}
@@ -1533,7 +1550,7 @@ func RunClientResult(t testing.TB, image string, opts ClientOpts) *ClientResult 
 		}),
 		testcontainers.WithWaitStrategyAndDeadline(opts.Timeout, wait.ForExit()),
 	)
-	c, err := testcontainers.Run(ctx, image, append(customizers, e2eContainer)...)
+	c, err := runLimited(ctx, image, append(customizers, e2eContainer)...)
 	registerCleanup(t, c, "client "+image)
 	if err != nil {
 		out := ""

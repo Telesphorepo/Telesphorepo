@@ -247,7 +247,7 @@ func startClient(t testing.TB, image string, opts ClientOpts) *clientRun {
 	for vol, target := range opts.Mounts {
 		mounts = append(mounts, testcontainers.VolumeMount(vol, testcontainers.ContainerMountTarget(target)))
 	}
-	c, err := testcontainers.Run(context.Background(), image,
+	c, err := runLimited(context.Background(), image,
 		e2eContainer,
 		testcontainers.WithEntrypoint("sh", "-c"),
 		// One stream: the container log does not keep the order of stdout and stderr.

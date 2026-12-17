@@ -3194,6 +3194,9 @@ run (`E2E_IMAGE` names another and skips the build). The engine comes from
   The harness fails a test that changes a setting, the store, the edge, Nexus or the admin of a
   shared server, stops or restarts it, runs a command in it, reads its log or starts the device
   flow on it. A failing test logs the lines of its shared server since it began.
+- **Container starts.** Every container of the suite starts through `runLimited`, at most 8 at
+  once until it is ready: Docker Desktop answers its API too late while dozens start and wait
+  together, and their waits fail. Tests still run in parallel; only their starts queue.
 - **Stores.** A test whose subject is the store runs on `fs` and on SeaweedFS S3
   (`ForEachStorage`, at the same time): each format's byte path, presigned redirects, the blob GC
   and the CLI's uploads. A delete writes rows only, so delete tests run on `fs`. Every other test runs once, on `fs` (`OnLocalDisk`). An import

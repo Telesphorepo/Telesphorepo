@@ -247,7 +247,7 @@ type Dnf struct{ c testcontainers.Container }
 // StartDnf starts a container of image.
 func StartDnf(t testing.TB, image string) *Dnf {
 	t.Helper()
-	c, err := testcontainers.Run(context.Background(), image,
+	c, err := runLimited(context.Background(), image,
 		e2eContainer,
 		runAmd64,
 		testcontainers.WithEntrypoint("sleep", "infinity"),

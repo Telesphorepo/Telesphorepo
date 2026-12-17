@@ -338,7 +338,7 @@ func StartDindFile(t testing.TB, src, dst string, mode int64, insecure ...string
 func startDind(t testing.TB, files []testcontainers.ContainerFile, args ...string) *Dind {
 	t.Helper()
 	alias := RandName("dind")
-	c, err := testcontainers.Run(context.Background(), dindImage,
+	c, err := runLimited(context.Background(), dindImage,
 		e2eContainer,
 		testcontainers.WithFiles(files...),
 		testcontainers.WithEnv(map[string]string{"DOCKER_TLS_CERTDIR": ""}),

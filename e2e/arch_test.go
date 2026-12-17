@@ -328,7 +328,7 @@ LocalFileSigLevel = Optional
 // StartPacman starts the Arch Linux container and initializes its keyring.
 func StartPacman(t testing.TB) *Pacman {
 	t.Helper()
-	c, err := testcontainers.Run(context.Background(), archImage,
+	c, err := runLimited(context.Background(), archImage,
 		e2eContainer,
 		testcontainers.WithEntrypoint("sleep", "infinity"),
 		runAmd64,

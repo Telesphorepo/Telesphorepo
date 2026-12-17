@@ -66,7 +66,7 @@ func startJenkins(t testing.TB, audience string, env map[string]string) *jenkins
 	for k, v := range env {
 		all[k] = v
 	}
-	c, err := testcontainers.Run(context.Background(), jenkinsImage,
+	c, err := runLimited(context.Background(), jenkinsImage,
 		e2eContainer,
 		testcontainers.WithEnv(all),
 		testcontainers.WithMounts(testcontainers.VolumeMount(M2Volume, "/root/.m2/repository")),
