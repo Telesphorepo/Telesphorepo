@@ -20,6 +20,7 @@ import (
 	"github.com/Telesphorepo/Telesphorepo/internal/access"
 	"github.com/Telesphorepo/Telesphorepo/internal/audit"
 	"github.com/Telesphorepo/Telesphorepo/internal/auth"
+	"github.com/Telesphorepo/Telesphorepo/internal/cachecontrol"
 	"github.com/Telesphorepo/Telesphorepo/internal/httpx"
 	"github.com/Telesphorepo/Telesphorepo/internal/perm"
 	"github.com/Telesphorepo/Telesphorepo/internal/repos"
@@ -33,12 +34,18 @@ type Mux struct {
 	auth   *auth.Service
 	access *access.Engine
 	repos  *repos.Service
+	cache  func(repo *repos.Repo) cachecontrol.Policy // SetCachePolicy; nil: no header
 }
 
 // NewMux returns an empty route table whose policies use the kernel services a, e and rs.
 func NewMux(a *auth.Service, e *access.Engine, rs *repos.Service) *Mux {
 	return &Mux{root: http.NewServeMux(), claims: map[string]string{}, rooted: map[string]bool{}, auth: a, access: e, repos: rs}
 }
+
+// SetCachePolicy gives the table the Cache-Control policy of a public repo: a format read of a
+// repo that everyone reads carries it in its context (cachecontrol.FromContext), for the stored
+// files that assets.Reader.ServeAsset answers. It runs before the server serves.
+func (m *Mux) SetCachePolicy(fn func(repo *repos.Repo) cachecontrol.Policy) { m.cache = fn }
 
 // RepoRooted reports whether a GET route of the table starts with "/<segment>/{repo}/", e.g. the
 // routes of a format mounted under its name. Read it after every route is registered.
@@ -195,7 +202,8 @@ func (r *Router) Handle(pattern string, p Policy, h Handler) {
 //     is refused with 401; then access.Engine.Decide, with the operation of
 //     RepoRule.Group on a group when the rule has one. A format read of a repo that not everyone reads
 //     (access.Engine.Private) answers with Cache-Control: private, so a shared cache
-//     in front of the server does not keep it. A public repo gets no Cache-Control here. A format
+//     in front of the server does not keep it. A public repo's read carries its cache policy in
+//     its context instead (SetCachePolicy), for the header of the stored file it answers. A format
 //     read keeps the members of a group that it reads for the request (repos.Remember).
 //
 // The audit actor of the caller (with the client address) is in the request context from step 1
@@ -357,6 +365,8 @@ func (m *Mux) enforce(p Policy, h Handler) http.HandlerFunc {
 				}
 				if private {
 					w.Header().Set("Cache-Control", "private")
+				} else if m.cache != nil {
+					r = r.WithContext(cachecontrol.WithPolicy(r.Context(), m.cache(repo)))
 				}
 			}
 		}

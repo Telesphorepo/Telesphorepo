@@ -324,7 +324,7 @@ func (d *Def) parseText(s string) (any, error) {
 		}
 		v = n
 	case TypeDuration:
-		dur, err := parseDuration(s)
+		dur, err := ParseDuration(s)
 		if err != nil {
 			return nil, errors.New(durationHint)
 		}
@@ -481,7 +481,7 @@ func (d *Def) check(v any) (any, error) {
 func (d *Def) jsonValue(v any) any {
 	switch x := v.(type) {
 	case time.Duration:
-		return canonicalDuration(x)
+		return CanonicalDuration(x)
 	case []string:
 		if x == nil {
 			return []string{}

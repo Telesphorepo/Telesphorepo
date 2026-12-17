@@ -62,6 +62,7 @@ var repoChanges = map[string]string{
 	"signing_key":    "signing key",
 	"rehearsal_for":  "rehearsal",
 	"moves_into":     "move project by project",
+	"cache":          "cache times",
 }
 
 // coreActions are the actions that the kernel records, with their sentences and fields.

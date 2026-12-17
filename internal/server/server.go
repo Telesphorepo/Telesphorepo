@@ -25,6 +25,7 @@ import (
 	"github.com/Telesphorepo/Telesphorepo/internal/audit"
 	"github.com/Telesphorepo/Telesphorepo/internal/auth"
 	"github.com/Telesphorepo/Telesphorepo/internal/blobs"
+	"github.com/Telesphorepo/Telesphorepo/internal/cachecontrol"
 	"github.com/Telesphorepo/Telesphorepo/internal/ci"
 	"github.com/Telesphorepo/Telesphorepo/internal/config"
 	"github.com/Telesphorepo/Telesphorepo/internal/db"
@@ -310,6 +311,11 @@ func RunWith(ctx context.Context, boot *config.Boot, opts Options) error {
 	}
 
 	mux := route.NewMux(k.Auth, k.Access, k.Repos)
+	// A public repo's stored files carry the cache times of the settings, with the repo's own
+	// (the repo field cache) over them, by the class of the path that the edge uses too.
+	mux.SetCachePolicy(func(repo *repos.Repo) cachecontrol.Policy {
+		return cachecontrol.For(set.Current(), repo.Fields[cachecontrol.Field], b.Formats.ClassOf(repo))
+	})
 	for _, m := range b.Manifests {
 		for _, p := range m.Prefixes() {
 			mux.Claim(m.Module.ID, p)

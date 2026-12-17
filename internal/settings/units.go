@@ -79,9 +79,9 @@ var durationUnits = map[string]time.Duration{
 	"w": 7 * 24 * time.Hour, "week": 7 * 24 * time.Hour, "weeks": 7 * 24 * time.Hour,
 }
 
-// parseDuration reads Go durations ("1h30m") and friendly forms ("15 minutes", "90 days",
+// ParseDuration reads Go durations ("1h30m") and friendly forms ("15 minutes", "90 days",
 // "365d", "1 hour 30 minutes").
-func parseDuration(s string) (time.Duration, error) {
+func ParseDuration(s string) (time.Duration, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if d, err := time.ParseDuration(s); err == nil {
 		return d, nil
@@ -112,9 +112,9 @@ func parseDuration(s string) (time.Duration, error) {
 	return time.Duration(total), nil
 }
 
-// canonicalDuration is the stored text of a duration: Go syntax without zero parts ("15m",
+// CanonicalDuration is the stored text of a duration: Go syntax without zero parts ("15m",
 // "2160h", "1h30m").
-func canonicalDuration(d time.Duration) string {
+func CanonicalDuration(d time.Duration) string {
 	s := d.String()
 	if strings.HasSuffix(s, "m0s") {
 		s = s[:len(s)-2]

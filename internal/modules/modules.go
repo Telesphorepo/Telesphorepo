@@ -7,6 +7,7 @@ import (
 	"github.com/Telesphorepo/Telesphorepo/internal/api"
 	"github.com/Telesphorepo/Telesphorepo/internal/arch"
 	"github.com/Telesphorepo/Telesphorepo/internal/backup"
+	"github.com/Telesphorepo/Telesphorepo/internal/cache"
 	"github.com/Telesphorepo/Telesphorepo/internal/cargo"
 	"github.com/Telesphorepo/Telesphorepo/internal/debian"
 	"github.com/Telesphorepo/Telesphorepo/internal/docker"
@@ -37,6 +38,7 @@ func All() []module.Module {
 		backup.Module(),
 		netrules.Module(), // network
 		signing.Module(),
+		cache.Module(),
 		publish.Module(),
 		links.Module(),
 		edge.Module(),

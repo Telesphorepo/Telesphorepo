@@ -243,6 +243,20 @@ func (e *EdgeSpec) IsImmutable(p string) bool {
 	return !slices.ContainsFunc(e.Mutable, func(g string) bool { return Glob(g, p) })
 }
 
+// ClassOf returns the classification of repo's asset paths now: Paths(repo) when the format
+// classifies per repo, else the globs; true for an immutable path. A nil e (a format the edge does
+// not serve) makes every path mutable.
+func (e *EdgeSpec) ClassOf(repo *repos.Repo) func(p string) bool {
+	switch {
+	case e == nil:
+		return func(string) bool { return false }
+	case e.Paths != nil:
+		rules := e.Paths(repo)
+		return func(p string) bool { return ImmutableBy(rules, p) }
+	}
+	return e.IsImmutable
+}
+
 // Rebuild is the rebuild of a format (see rebuild.Run).
 type Rebuild struct {
 	Run rebuild.Run
@@ -506,6 +520,15 @@ func (r *Registry) All() []*Spec { return r.all }
 
 // Get returns the format called name, or nil.
 func (r *Registry) Get(name string) *Spec { return r.byName[name] }
+
+// ClassOf returns the edge classification of repo's asset paths (EdgeSpec.ClassOf of its format).
+func (r *Registry) ClassOf(repo *repos.Repo) func(p string) bool {
+	var es *EdgeSpec
+	if s := r.byName[repo.Format]; s != nil {
+		es = s.Edge
+	}
+	return es.ClassOf(repo)
+}
 
 // Hooks returns the asset hooks of format name, or nil (assets.Pipeline.SetHooks).
 func (r *Registry) Hooks(name string) *assets.Hooks { return r.hooks[name] }

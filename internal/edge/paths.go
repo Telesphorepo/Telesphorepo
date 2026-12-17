@@ -101,16 +101,7 @@ func (m *mod) pathRules(repo *repos.Repo) ([]format.EdgeRule, bool) {
 // classOf returns the classification of repo's paths now: true for an immutable path, whose
 // pointer the outbox writes to every region. The Worker reads the same classes (config.json, or
 // the repo object's paths).
-func (m *mod) classOf(repo *repos.Repo) func(p string) bool {
-	es := m.edgeOf(repo)
-	if es == nil {
-		return func(string) bool { return false }
-	}
-	if rules, ok := m.pathRules(repo); ok {
-		return func(p string) bool { return format.ImmutableBy(rules, p) }
-	}
-	return es.IsImmutable
-}
+func (m *mod) classOf(repo *repos.Repo) func(p string) bool { return m.edgeOf(repo).ClassOf(repo) }
 
 // immutable reports whether path of repo is immutable now.
 func (m *mod) immutable(repo *repos.Repo, path string) bool { return m.classOf(repo)(path) }

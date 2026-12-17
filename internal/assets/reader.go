@@ -23,6 +23,7 @@ import (
 	"github.com/Telesphorepo/Telesphorepo/internal/access"
 	"github.com/Telesphorepo/Telesphorepo/internal/auth"
 	"github.com/Telesphorepo/Telesphorepo/internal/blobs"
+	"github.com/Telesphorepo/Telesphorepo/internal/cachecontrol"
 	"github.com/Telesphorepo/Telesphorepo/internal/httpx"
 	"github.com/Telesphorepo/Telesphorepo/internal/repopath"
 	"github.com/Telesphorepo/Telesphorepo/internal/repos"
@@ -569,9 +570,13 @@ func checksumHeaders(w http.ResponseWriter, sha256, sha1, md5 string) {
 // If-Modified-Since: the URL signs the
 // response content type and disposition of a, so each path of a shared blob gets its own.
 // Otherwise it streams the blob. A request for one byte range answers 206 with that range on
-// every store.
+// every store. A read of a public repo (cachecontrol.FromContext) carries the policy's
+// Cache-Control on its 200, 206, 304 and HEAD; the 302 to a presigned URL is no-store.
 func (rd *Reader) ServeAsset(w http.ResponseWriter, r *http.Request, a *Asset, opts ServeOptions) {
 	ctx := r.Context()
+	if p, ok := cachecontrol.FromContext(ctx); ok && w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", p.Header(a.Path))
+	}
 	checksumHeaders(w, a.SHA256, a.SHA1, a.MD5)
 	etag := `"` + a.SHA256 + `"`
 	if contentHeaders(w, r, a.ContentType, etag, a.UpdatedAt) {
