@@ -4,7 +4,7 @@
 # plain build sets them to the host, so it builds for the host.
 
 # Node of .node-version (the two stages below run Vite and cf with it).
-FROM --platform=$BUILDPLATFORM node:26.15.0-alpine3.24 AS node
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine3.24 AS node
 
 # The UI is platform independent: build it once on the build platform.
 FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine AS web
