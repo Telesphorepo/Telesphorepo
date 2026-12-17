@@ -17,22 +17,26 @@ import (
 	"testing"
 )
 
-// TestEdgeWorkerDownload downloads the edge Worker folder (GET /api/edge/worker.zip) of a server
-// on S3 with a home region and one region: the zip holds the bundle, vite.config.ts, package.json,
-// the provision script and the server's cloudflare.config.ts for the bundle, with the routes (a
-// repo domain whole) and buckets of the settings. No Cloudflare account is needed.
+// TestEdgeWorkerDownload covers the server-side edge delivery endpoints on one S3 server: speed
+// test suggestions and pass objects, edge check and reserved path, worker.zip bundle download, and
+// deploy settings validation. No Cloudflare account is needed.
 func TestEdgeWorkerDownload(t *testing.T) {
 	t.Parallel()
 	tg := StartSeaweedFS(t)
 	// Its own server: it runs on S3 and changes the edge settings.
 	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
-	region := tg.Bucket + "-enam"
-	updates := RandName("updates")
-	s.CreateRepo(t, updates, "raw", true, nil)
-	domain := updates + ".example.com"
-	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{
-		"edge.home_hint": "weur", "edge.regions": []string{"enam=" + region}, "repo_domains": []string{domain + "=" + updates},
-	}, s.Admin(), nil)
+	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"edge.home_hint": "weur"}, s.Admin(), nil)
+
+	t.Run("speedtest", func(t *testing.T) { testEdgeSpeedTest(t, s, tg) })
+	t.Run("check", func(t *testing.T) { testEdgeCheck(t, s) })
+	t.Run("worker download", func(t *testing.T) {
+		region := tg.Bucket + "-enam"
+		updates := RandName("updates")
+		s.CreateRepo(t, updates, "raw", true, nil)
+		domain := updates + ".example.com"
+		s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{
+			"edge.home_hint": "weur", "edge.regions": []string{"enam=" + region}, "repo_domains": []string{domain + "=" + updates},
+		}, s.Admin(), nil)
 
 	var st struct {
 		ServerVersion string `json:"server_version"`
@@ -132,6 +136,9 @@ func TestEdgeWorkerDownload(t *testing.T) {
 	if !slices.Equal(checkout.Routes, cfg.Routes) {
 		t.Errorf("checkout routes %v, zip routes %v", checkout.Routes, cfg.Routes)
 	}
+	})
+	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"edge.regions": []string{}, "repo_domains": []string{}}, s.Admin(), nil)
+	t.Run("deploy settings", func(t *testing.T) { testEdgeDeploySettings(t, s, tg) })
 }
 
 type cfConfig struct {

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,7 +96,8 @@ func runMain(m *testing.M) int {
 	TestNetwork = nw
 	defer func() { _ = nw.Remove(context.Background()) }()
 	defer stopSharedSeaweed()
-	// The shared servers outlive the tests that use them: no test's cleanup removes them.
+	// The shared servers and run-wide helper containers outlive the tests that use them.
+	defer runEndCleanups()
 	defer stopSharedServers()
 
 	// The budget of the tests, which "go tool task test" scaled to this computer: go test's own
@@ -105,12 +107,35 @@ func runMain(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "e2e: set the budget:", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "e2e: the tests of this zone have %s in all (%s on CI's runner, e2erun.ReferenceBudget): past it the run fails. Make tests leaner; never raise the budget\n",
+	fmt.Fprintf(os.Stderr, "e2e: this zone has %s (%s for all zones on the reference machine, e2erun.ReferenceBudget): past it the run fails. Make tests leaner; never raise the budget\n",
 		run.Budget, e2erun.ReferenceBudget)
 	start := time.Now()
 	code := m.Run()
 	fmt.Fprintf(os.Stderr, "e2e: the tests took %s of their %s\n", time.Since(start).Round(time.Second), run.Budget)
 	return code
+}
+
+// runEnd hooks run in parallel when TestMain exits, before the shared network is removed.
+var runEnd struct {
+	mu  sync.Mutex
+	fns []func()
+}
+
+func onRunEnd(fn func()) {
+	runEnd.mu.Lock()
+	runEnd.fns = append(runEnd.fns, fn)
+	runEnd.mu.Unlock()
+}
+
+func runEndCleanups() {
+	runEnd.mu.Lock()
+	fns := append([]func(){}, runEnd.fns...)
+	runEnd.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, fn := range fns {
+		wg.Go(fn)
+	}
+	wg.Wait()
 }
 
 // e2eLabels marks every container and network of a run. Tests remove their own at the end; a run

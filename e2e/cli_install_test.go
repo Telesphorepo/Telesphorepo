@@ -63,10 +63,30 @@ done
 echo '=== end ==='
 `
 
-// installTermScript runs install.sh twice on a terminal (script) with bash as the shell: the
-// first run asks to add ~/.local/bin to PATH in ~/.bashrc and adds the line, the second finds it.
-const installTermScript = `set -e
+// installAlpineScript checks install.sh with wget on Alpine (install + wrong hash; PATH hints are
+// checked on Debian).
+const installAlpineScript = `set -e
+export GITHUB_PATH=/tmp/github_path
+echo '=== install ==='
+wget -qO- "$SERVER/install.sh" | sh -s -- version
+echo '=== helper ==='
+ls -l "$HOME/.local/bin"
+"$HOME/.local/bin/docker-credential-telesphorepo" version
+cat /tmp/github_path
+echo '=== wrong hash ==='
+rm -rf "$HOME/.local/bin"
+if wget -qO- "$SERVER/install.sh" | sed "s/echo '[0-9a-f]\{64\}'/echo '%[1]s'/" | sh -s -- version; then echo 'wrong hash: installed'; else echo "wrong hash: exit $?"; fi
+if [ -e "$HOME/.local/bin/telesphorepo" ]; then echo 'wrong hash: binary present'; else echo 'wrong hash: no binary'; fi
+echo '=== end ==='
+`
+
+// installTermScript runs install.sh twice on a terminal (script) with bash as the shell in a fresh
+// HOME: the first run asks to add ~/.local/bin to PATH in ~/.bashrc and adds the line, the second
+// finds it.
+const installTermScript = `
 unset GITHUB_PATH
+export HOME=/tmp/termhome
+mkdir -p "$HOME"
 export SHELL=/bin/bash
 echo '=== first ==='
 printf 'y\n' | script -qec 'curl -fsSL "$SERVER/install.sh" | sh' /dev/null
@@ -113,18 +133,31 @@ func TestInstall(t *testing.T) {
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		s := ServerFor(t, opts)
 		installed := "telesphorepo: installed the CLI of " + s.InternalURL + " in /root/.local/bin"
-		// PowerShell runs from its release archive on Debian, without ICU (invariant globalization).
-		pwsh := `mkdir -p /opt/pwsh && curl -fsSL "$PWSH_URL" | tar -xz -C /opt/pwsh && /opt/pwsh/pwsh -NoProfile -NonInteractive -File /e2e/install.ps1`
-		pwshEnv := map[string]string{"PWSH_URL": newestPowerShell(t), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
+		// PowerShell runs from its release archive on Debian, without ICU (invariant globalization),
+		// cached in PowerShellVolume by archive filename so repeated runs skip the ~75 MB download.
+		pwshURL := newestPowerShell(t)
+		pwshArchive := pwshURL[strings.LastIndex(pwshURL, "/")+1:]
+		pwsh := fmt.Sprintf(`set -e
+cache=/cache/pwsh/%[1]s
+if [ ! -f "$cache" ]; then
+	mkdir -p /cache/pwsh
+	curl -fsSL "$PWSH_URL" -o "$cache.tmp.$$" && mv "$cache.tmp.$$" "$cache"
+fi
+mkdir -p /opt/pwsh && tar -xzf "$cache" -C /opt/pwsh
+/opt/pwsh/pwsh -NoProfile -NonInteractive -File /e2e/install.ps1
+`, pwshArchive)
+		pwshEnv := map[string]string{"PWSH_URL": pwshURL, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
 		for _, c := range []struct {
 			name, image, cmd, script string
 			env                      map[string]string
+			mounts                   map[string]string
 		}{
-			{"debian", installDebianImage, "sh /e2e/install.sh", fmt.Sprintf(installShScript, "curl -fsSL", zeros), nil},
-			{"alpine", installAlpineImage, "sh /e2e/install.sh", fmt.Sprintf(installShScript, "wget -qO-", zeros), nil},
-			{"powershell", installDebianImage, pwsh, fmt.Sprintf(installPs1Script, zeros), pwshEnv},
+			{"debian", installDebianImage, "sh /e2e/install.sh", fmt.Sprintf(installShScript, "curl -fsSL", zeros) + installTermScript, nil, nil},
+			{"alpine", installAlpineImage, "sh /e2e/install.sh", fmt.Sprintf(installAlpineScript, zeros), nil, nil},
+			{"powershell", installDebianImage, pwsh, fmt.Sprintf(installPs1Script, zeros), pwshEnv, map[string]string{PowerShellVolume: "/cache/pwsh"}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
 				file := "/e2e/install.sh"
 				if c.name == "powershell" {
 					file = "/e2e/install.ps1"
@@ -134,10 +167,11 @@ func TestInstall(t *testing.T) {
 					env[k] = v
 				}
 				code, out := RunClient(t, c.image, ClientOpts{
-					Cmd:   []string{c.cmd},
-					Files: []ContainerFile{{Path: file, Content: c.script}},
-					Env:   env,
-					User:  "0",
+					Cmd:    []string{c.cmd},
+					Files:  []ContainerFile{{Path: file, Content: c.script}},
+					Env:    env,
+					Mounts: c.mounts,
+					User:   "0",
 				})
 				if code != 0 {
 					t.Fatalf("install: exit %d:\n%s", code, out)
@@ -153,29 +187,18 @@ func TestInstall(t *testing.T) {
 				wrong := section(out, "wrong hash")
 				wantText(t, "install with a wrong hash", wrong, "but the server names "+zeros+"; nothing was installed", "wrong hash: no binary")
 				wantNoText(t, "install with a wrong hash", wrong, "wrong hash: installed")
-				if c.name != "powershell" {
+				if c.name == "debian" {
 					wantPathHints(t, section(out, "path"))
+					wantText(t, "the first install", section(out, "first"),
+						"Add ~/.local/bin to your PATH in ~/.bashrc? [Y/n]",
+						"telesphorepo: added ~/.local/bin to PATH in ~/.bashrc; open a new terminal, or run now:")
+					second := section(out, "second")
+					wantText(t, "the second install", second, "telesphorepo: ~/.bashrc puts ~/.local/bin on PATH; open a new terminal, or run now:")
+					wantNoText(t, "the second install", second, "[Y/n]", "added ~/.local/bin")
+					wantText(t, "~/.bashrc", section(out, "bashrc"), "lines: 1\n", "/tmp/termhome/.local/bin/telesphorepo\n")
 				}
 			})
 		}
-		t.Run("terminal", func(t *testing.T) {
-			code, out := RunClient(t, installDebianImage, ClientOpts{
-				Cmd:   []string{"sh /e2e/install.sh"},
-				Files: []ContainerFile{{Path: "/e2e/install.sh", Content: installTermScript}},
-				Env:   map[string]string{"SERVER": s.InternalURL, "HOME": "/root"},
-				User:  "0",
-			})
-			if code != 0 {
-				t.Fatalf("install on a terminal: exit %d:\n%s", code, out)
-			}
-			wantText(t, "the first install", section(out, "first"),
-				"Add ~/.local/bin to your PATH in ~/.bashrc? [Y/n]",
-				"telesphorepo: added ~/.local/bin to PATH in ~/.bashrc; open a new terminal, or run now:")
-			second := section(out, "second")
-			wantText(t, "the second install", second, "telesphorepo: ~/.bashrc puts ~/.local/bin on PATH; open a new terminal, or run now:")
-			wantNoText(t, "the second install", second, "[Y/n]", "added ~/.local/bin")
-			wantText(t, "~/.bashrc", section(out, "bashrc"), "lines: 1\n", "/root/.local/bin/telesphorepo\n")
-		})
 	})
 }
 

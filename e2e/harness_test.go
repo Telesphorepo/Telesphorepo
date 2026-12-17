@@ -47,10 +47,12 @@ import (
 	"github.com/Telesphorepo/Telesphorepo/internal/e2erun"
 )
 
-// Shared named volumes for build-tool caches.
+// Shared named volumes for build-tool and download caches.
 const (
-	M2Volume     = "telesphorepo-e2e-m2"
-	GradleVolume = "telesphorepo-e2e-gradle"
+	M2Volume         = "telesphorepo-e2e-m2"
+	GradleVolume     = "telesphorepo-e2e-gradle"
+	PipVolume        = "telesphorepo-e2e-pip"
+	PowerShellVolume = "telesphorepo-e2e-pwsh"
 )
 
 // ---------------------------------------------------------------- server
@@ -81,6 +83,13 @@ func (opts ServerOpts) isDefault() bool {
 		len(opts.Aliases) == 0 && !opts.TLS
 }
 
+// isDefaultS3 reports whether opts ask for the default S3 store (SeaweedFS) and nothing else.
+func (opts ServerOpts) isDefaultS3() bool {
+	return opts.Storage == "s3" && opts.S3 == nil && opts.Alias == "" && len(opts.Env) == 0 &&
+		len(opts.Files) == 0 && opts.DataVolume == "" && len(opts.Mounts) == 0 && !opts.NoBootstrapAdmin &&
+		len(opts.Aliases) == 0 && !opts.TLS
+}
+
 type Server struct {
 	testcontainers.Container
 	URL         string // host-mapped base URL, e.g. http://localhost:PORT
@@ -88,6 +97,7 @@ type Server struct {
 	Alias       string
 	AdminUser   string
 	AdminPass   string
+	S3          *S3Target // non-nil when Storage == "s3"
 
 	shared    bool // a shared server (SharedServer): sharedGuard checks what its tests do
 	mu        sync.Mutex
@@ -99,6 +109,9 @@ type Server struct {
 // A test that may share a server takes SharedServer (or ServerFor) instead.
 func StartServer(t testing.TB, opts ServerOpts) *Server {
 	t.Helper()
+	if opts.Storage == "s3" && opts.S3 == nil {
+		opts.S3 = StartSeaweedFS(t)
+	}
 	srv, c, err := startServer(opts)
 	registerCleanup(t, c, "server "+srv.Alias)
 	if err != nil {
@@ -123,7 +136,7 @@ func startServer(opts ServerOpts) (*Server, *testcontainers.DockerContainer, err
 	if opts.TLS {
 		scheme = "https"
 	}
-	srv := &Server{InternalURL: scheme + "://" + opts.Alias + ":8080", Alias: opts.Alias, AdminUser: "admin", AdminPass: adminPass}
+	srv := &Server{InternalURL: scheme + "://" + opts.Alias + ":8080", Alias: opts.Alias, AdminUser: "admin", AdminPass: adminPass, S3: opts.S3}
 	env := map[string]string{
 		"TR_COOKIE_SECURE":   "false",
 		"TR_INDEX_DEBOUNCE":  "300ms",
@@ -170,7 +183,7 @@ func startServer(opts ServerOpts) (*Server, *testcontainers.DockerContainer, err
 		testcontainers.WithMounts(mounts...),
 		network.WithNetwork(append([]string{opts.Alias}, opts.Aliases...), TestNetwork),
 		testcontainers.WithWaitStrategyAndDeadline(90*time.Second, wait.ForHTTP("/healthz").WithPort("8080/tcp").WithTLS(opts.TLS).WithAllowInsecure(opts.TLS).
-			WithStartupTimeout(90*time.Second)),
+			WithPollInterval(50*time.Millisecond).WithStartupTimeout(90*time.Second)),
 	)
 	if err != nil {
 		return srv, c, err
@@ -195,54 +208,55 @@ func startServer(opts ServerOpts) (*Server, *testcontainers.DockerContainer, err
 // check at once from one address is refused. A test checks one password at a time.
 const testsPerSharedServer = 8
 
-// sharedSlot is one server of the pool, started by the first test it is handed to.
+// sharedSlot is one server of a pool, started by the first test it is handed to.
 type sharedSlot struct {
 	start sync.Mutex // held while the server starts; a failed start is tried again by the next test
 	srv   *Server
-	tests int // the tests that hold the server now (guarded by sharedPool.mu)
+	tests int // the tests that hold the server now (guarded by pool.mu)
 }
 
-var sharedPool struct {
-	mu    sync.Mutex
-	slots []*sharedSlot
+type sharedServerPool struct {
+	mu       sync.Mutex
+	slots    []*sharedSlot
+	maxSlots int
+	makeOpts func(t testing.TB) ServerOpts
 }
 
-// SharedServer returns a server that the test shares with other tests of the run: one of a pool
-// of one server per testsPerSharedServer parallel tests (go test -parallel), the one that the
-// fewest tests hold. It has the default options of StartServer and lives until the run ends
-// (stopSharedServers). When the test fails, the log of the server since the test began is in
-// its output.
-func SharedServer(t testing.TB) *Server {
+func (p *sharedServerPool) acquire(t testing.TB) *Server {
 	t.Helper()
-	sharedPool.mu.Lock()
-	if sharedPool.slots == nil {
+	p.mu.Lock()
+	if p.slots == nil {
 		parallel := runtime.GOMAXPROCS(0)
 		if f := flag.Lookup("test.parallel"); f != nil {
 			if n, err := strconv.Atoi(f.Value.String()); err == nil && n > 0 {
 				parallel = n
 			}
 		}
-		for range (parallel + testsPerSharedServer - 1) / testsPerSharedServer {
-			sharedPool.slots = append(sharedPool.slots, &sharedSlot{})
+		n := (parallel + testsPerSharedServer - 1) / testsPerSharedServer
+		if p.maxSlots > 0 && n > p.maxSlots {
+			n = p.maxSlots
+		}
+		for range max(n, 1) {
+			p.slots = append(p.slots, &sharedSlot{})
 		}
 	}
-	slot := sharedPool.slots[0]
-	for _, s := range sharedPool.slots[1:] {
+	slot := p.slots[0]
+	for _, s := range p.slots[1:] {
 		if s.tests < slot.tests {
 			slot = s
 		}
 	}
 	slot.tests++
-	sharedPool.mu.Unlock()
+	p.mu.Unlock()
 	t.Cleanup(func() {
-		sharedPool.mu.Lock()
+		p.mu.Lock()
 		slot.tests--
-		sharedPool.mu.Unlock()
+		p.mu.Unlock()
 	})
 
 	slot.start.Lock()
 	if slot.srv == nil {
-		srv, c, err := startServer(ServerOpts{Alias: RandName("shared")})
+		srv, c, err := startServer(p.makeOpts(t))
 		if err != nil {
 			slot.start.Unlock()
 			if c != nil {
@@ -269,28 +283,83 @@ func SharedServer(t testing.TB) *Server {
 	return srv
 }
 
-// ServerFor returns a server with opts: a shared server for the default options (the fs store
-// and nothing else), else a server of the test's own. A test that may share a server calls it in
-// ForEachStorage and OnLocalDisk.
-func ServerFor(t testing.TB, opts ServerOpts) *Server {
-	t.Helper()
-	if opts.isDefault() {
-		return SharedServer(t)
-	}
-	return StartServer(t, opts)
-}
-
-// stopSharedServers removes the shared servers at the end of the run.
-func stopSharedServers() {
-	sharedPool.mu.Lock()
-	defer sharedPool.mu.Unlock()
-	for _, slot := range sharedPool.slots {
+func (p *sharedServerPool) stopAll(wg *sync.WaitGroup) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, slot := range p.slots {
 		if slot.srv != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			_ = slot.srv.Container.Terminate(ctx, testcontainers.StopTimeout(0))
-			cancel()
+			srv := slot.srv
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				_ = srv.Container.Terminate(ctx, testcontainers.StopTimeout(0))
+				cancel()
+			})
 		}
 	}
+}
+
+var (
+	sharedPool = &sharedServerPool{
+		maxSlots: 3,
+		// A .test alias lets passkey tests (which need a domain with a dot) share the pool too.
+		makeOpts: func(testing.TB) ServerOpts { return ServerOpts{Alias: RandName("shared") + ".test"} },
+	}
+	sharedS3Pool = &sharedServerPool{
+		maxSlots: 2,
+		makeOpts: func(t testing.TB) ServerOpts {
+			return ServerOpts{Alias: RandName("shared-s3"), Storage: "s3", S3: StartSeaweedFS(t)}
+		},
+	}
+	sharedRemotePool = &sharedServerPool{
+		maxSlots: 1,
+		makeOpts: func(testing.TB) ServerOpts { return ServerOpts{Alias: RandName("remote")} },
+	}
+)
+
+// SharedServer returns a server that the test shares with other tests of the run: one of a pool
+// of servers with the default fs options, the one that the fewest tests hold. It lives until the
+// run ends (stopSharedServers). When the test fails, the log of the server since the test began is
+// in its output.
+func SharedServer(t testing.TB) *Server {
+	t.Helper()
+	return sharedPool.acquire(t)
+}
+
+// SharedS3Server returns a shared server backed by the run-wide SeaweedFS S3 gateway.
+func SharedS3Server(t testing.TB) *Server {
+	t.Helper()
+	return sharedS3Pool.acquire(t)
+}
+
+// SharedRemoteServer returns a shared server distinct from SharedServer, for proxy and group tests
+// that need an unmodified second server as an upstream.
+func SharedRemoteServer(t testing.TB) *Server {
+	t.Helper()
+	return sharedRemotePool.acquire(t)
+}
+
+// ServerFor returns a server with opts: a shared server for the default fs or S3 options, else a
+// server of the test's own. A test that may share a server calls it in ForEachStorage and
+// OnLocalDisk.
+func ServerFor(t testing.TB, opts ServerOpts) *Server {
+	t.Helper()
+	switch {
+	case opts.isDefault():
+		return SharedServer(t)
+	case opts.isDefaultS3():
+		return SharedS3Server(t)
+	default:
+		return StartServer(t, opts)
+	}
+}
+
+// stopSharedServers removes every shared server at the end of the run.
+func stopSharedServers() {
+	var wg sync.WaitGroup
+	sharedPool.stopAll(&wg)
+	sharedS3Pool.stopAll(&wg)
+	sharedRemotePool.stopAll(&wg)
+	wg.Wait()
 }
 
 // logSince returns at most the last n lines that the server wrote since the time since, through
@@ -421,13 +490,17 @@ func (s *Server) Exec(t testing.TB, stdin string, args ...string) (int, string) 
 // a free host port for each container, and two containers that start at the same moment can get
 // the same port: the second start fails with "address already in use". runContainer removes that
 // container and starts it again, up to five times.
-// startSlots is how many containers start at once. Docker Desktop answers its API too late
-// while dozens of containers start and wait to be ready together, and the wait then fails
-// ("get state: context deadline exceeded"); a CI runner starts at most its -parallel (8).
-var startSlots = make(chan struct{}, 8)
+// startSlots is how many containers create/start at once. Docker Desktop answers its API too late
+// while dozens of containers start together; holding startSlots only for container startup (not
+// client exit waits) keeps the engine responsive without starving server starts behind long-running
+// client containers. clientSlots bounds how many one-shot client containers run at once.
+var (
+	startSlots  = make(chan struct{}, 6)
+	clientSlots = make(chan struct{}, 8)
+)
 
 // runLimited starts a container in one of the startSlots: it waits for a free slot, then holds it
-// until the container is ready or failed. Every container of the suite starts through it.
+// until the container is started/ready or failed. Every container of the suite starts through it.
 func runLimited(ctx context.Context, image string, opts ...testcontainers.ContainerCustomizer) (*testcontainers.DockerContainer, error) {
 	select {
 	case startSlots <- struct{}{}:
@@ -659,6 +732,34 @@ func FSBlobs(t testing.TB, vol string) map[string]string {
 		blobs[m[2]] = m[1]
 	}
 	return blobs
+}
+
+// FSBlobsWaitGone waits inside a single helper container until none of keys exist under
+// /data/blobs on vol, or fails the test after timeout. Polling inside one container avoids
+// spawning a fresh container every second while waiting on blob GC.
+func FSBlobsWaitGone(t testing.TB, vol string, keys []string, timeout time.Duration) {
+	t.Helper()
+	var quoted []string
+	for _, k := range keys {
+		quoted = append(quoted, "'"+strings.ReplaceAll(k, "'", "'\\''")+"'")
+	}
+	secs := max(int(timeout/time.Second), 1)
+	script := fmt.Sprintf(`set -e
+deadline=$(( $(date +%%s) + %d ))
+while true; do
+	left=""
+	for k in %s; do
+		if [ -e "/data/blobs/$k" ]; then left="$left $k"; fi
+	done
+	if [ -z "$left" ]; then exit 0; fi
+	if [ "$(date +%%s)" -ge "$deadline" ]; then
+		echo "still present:$left"
+		exit 1
+	fi
+	sleep 0.25
+done
+`, secs, strings.Join(quoted, " "))
+	VolumeExec(t, vol, script)
 }
 
 // ---------------------------------------------------------------- storage moves
@@ -1412,11 +1513,11 @@ func tail(s string, n int) string {
 }
 
 // ForEachStorage runs fn as subtests "fs" and "seaweedfs". fn starts its server with ServerFor
-// (the fs subtest gets a shared server, the seaweedfs one a server of its own), or with
-// StartServer when it needs its own on both.
+// (both subtests get shared servers when opts are unmodified), or with StartServer when it needs
+// its own on both (which allocates a dedicated SeaweedFS bucket on S3).
 func ForEachStorage(t *testing.T, fn func(t *testing.T, opts ServerOpts)) {
 	t.Run("fs", func(t *testing.T) { t.Parallel(); fn(t, ServerOpts{Storage: "fs"}) })
-	t.Run("seaweedfs", func(t *testing.T) { t.Parallel(); fn(t, ServerOpts{Storage: "s3", S3: StartSeaweedFS(t)}) })
+	t.Run("seaweedfs", func(t *testing.T) { t.Parallel(); fn(t, ServerOpts{Storage: "s3"}) })
 }
 
 // OnLocalDisk runs fn once, on the local disk store. A test whose subject is not the store takes
@@ -1515,6 +1616,8 @@ func RunClientResult(t testing.TB, image string, opts ClientOpts) *ClientResult 
 	if opts.Timeout == 0 {
 		opts.Timeout = 10 * time.Minute
 	}
+	clientSlots <- struct{}{}
+	defer func() { <-clientSlots }()
 	files := make([]testcontainers.ContainerFile, len(opts.Files))
 	for i, f := range opts.Files {
 		files[i] = f.tc()
@@ -1548,8 +1651,9 @@ func RunClientResult(t testing.TB, image string, opts ClientOpts) *ClientResult 
 				c.User = opts.User
 			}
 		}),
-		testcontainers.WithWaitStrategyAndDeadline(opts.Timeout, wait.ForExit()),
 	)
+	// Start under startSlots without wait.ForExit so startSlots is released as soon as the
+	// container is running; clientSlots bounds concurrent client execution.
 	c, err := runLimited(ctx, image, append(customizers, e2eContainer)...)
 	registerCleanup(t, c, "client "+image)
 	if err != nil {
@@ -1558,6 +1662,11 @@ func RunClientResult(t testing.TB, image string, opts ClientOpts) *ClientResult 
 			out = containerLogs(c)
 		}
 		t.Fatalf("run client %s: %v\n%s", image, err, out)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
+	if err := wait.ForExit().WithPollInterval(100*time.Millisecond).WaitUntilReady(waitCtx, c); err != nil {
+		t.Fatalf("run client %s: %v\n%s", image, err, containerLogs(c))
 	}
 	st, err := c.State(ctx)
 	if err != nil {
@@ -1608,7 +1717,7 @@ type totpFactor struct {
 // totpFactors is how many TOTP factors EnrollTOTP enrolls per user. Each factor gives one fresh
 // code per 30 s step, so several factors let a test sign in, approve and mint without waiting
 // for the next step.
-const totpFactors = 3
+const totpFactors = 6
 
 // user returns the harness record of name, creating an empty one. The bootstrap admin's
 // record starts with the admin password.
@@ -1650,16 +1759,34 @@ func (s *Server) EnrollTOTP(t testing.TB, user string) {
 	t.Helper()
 	u := s.user(user)
 	sess := s.Login(t, user, s.Password(t, user))
+	type totpSetup struct {
+		SetupID string `json:"setup_id"`
+		Secret  string `json:"secret"`
+	}
+	// When the user has no confirmed factor yet, begin all setups before confirming any of them:
+	// /api/security/totp/begin needs no proof until a factor is confirmed, and /totp/confirm never
+	// needs one. That leaves every factor with an unused next-step code instead of burning N-1
+	// factors on enrollment proofs (which would force a 30 s TOTP wait on the second call).
+	if u.factorCount() == 0 {
+		setups := make([]totpSetup, totpFactors)
+		for i := range setups {
+			s.MustAPI(t, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("e2e %d", i+1)}, sess, &setups[i])
+			if setups[i].Secret == "" || setups[i].SetupID == "" {
+				t.Fatalf("POST /api/security/totp/begin for %s: no setup_id or secret in the answer", user)
+			}
+		}
+		for _, setup := range setups {
+			f := &totpFactor{secret: setup.Secret}
+			s.MustAPI(t, http.MethodPost, "/api/security/totp/confirm", map[string]string{"setup_id": setup.SetupID, "code": totpAt(t, f.secret, f.next())}, sess, nil)
+			u.mu.Lock()
+			u.factors = append(u.factors, f)
+			u.mu.Unlock()
+		}
+		return
+	}
 	for i := range totpFactors {
-		var setup struct {
-			SetupID string `json:"setup_id"`
-			Secret  string `json:"secret"`
-		}
-		var auth Auth = sess
-		if u.factorCount() > 0 {
-			auth = s.TOTPProof(t, sess, user)
-		}
-		s.MustAPI(t, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("e2e %d", i+1)}, auth, &setup)
+		var setup totpSetup
+		s.MustAPI(t, http.MethodPost, "/api/security/totp/begin", map[string]string{"name": fmt.Sprintf("e2e %d", i+1)}, s.TOTPProof(t, sess, user), &setup)
 		if setup.Secret == "" || setup.SetupID == "" {
 			t.Fatalf("POST /api/security/totp/begin for %s: no setup_id or secret in the answer", user)
 		}
@@ -2027,6 +2154,9 @@ func (s *Server) CloseSession(t testing.TB, p PublishSession) int {
 // a presigned URL on the SeaweedFS network alias; the test reads it through the host endpoint.
 func getFollowS3(t *testing.T, s *Server, tg *S3Target, p string) []byte {
 	t.Helper()
+	if tg == nil {
+		tg = s.S3
+	}
 	resp, body := s.Do(t, s.NewRequest(t, http.MethodGet, p, nil), s.AdminBasic())
 	if resp.StatusCode == http.StatusFound && tg != nil {
 		// The signature covers the Host header, so the request keeps the signed host.

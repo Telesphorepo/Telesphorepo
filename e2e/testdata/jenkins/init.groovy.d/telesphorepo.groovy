@@ -14,6 +14,8 @@ import jenkins.model.JenkinsLocationConfiguration
 def j = Jenkins.get()
 j.setSecurityRealm(SecurityRealm.NO_AUTHENTICATION)
 j.setAuthorizationStrategy(AuthorizationStrategy.UNSECURED)
+j.setCrumbIssuer(null)
+j.setNumExecutors(4)
 j.save()
 
 def loc = JenkinsLocationConfiguration.get()

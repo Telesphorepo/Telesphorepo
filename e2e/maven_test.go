@@ -60,11 +60,16 @@ func TestMaven(t *testing.T) {
 		repoURL := s.InternalURL + "/maven/" + repo
 		mounts := map[string]string{M2Volume: "/root/.m2/repository"}
 
-		// One container deploys 1.0.0 and two builds of 1.1.0-SNAPSHOT, each from a project of its
-		// own, with one publish session.
+		// One container deploys 1.0.0 and two builds of 1.1.0-SNAPSHOT with one publish session,
+		// then clears the group from the local cache and resolves and runs both versions with the
+		// read token.
 		releaseMsg := "hello from " + group + " release 1.0.0"
 		snapMsg := func(n int) string { return fmt.Sprintf("hello from %s snapshot build %d", group, n) }
-		files := []ContainerFile{{Path: "/work/settings.xml", Content: mavenSettingsXML(writer, PublishToken(t, s, writer, repo))}}
+		files := []ContainerFile{
+			{Path: "/work/settings.xml", Content: mavenSettingsXML(writer, PublishToken(t, s, writer, repo))},
+			{Path: "/work/consumer-settings.xml", Content: mavenSettingsXML(writer, token)},
+			mavenConsumerProject(group, repoURL),
+		}
 		var script []string
 		for i, b := range []struct{ version, message string }{{"1.0.0", releaseMsg}, {"1.1.0-SNAPSHOT", snapMsg(1)}, {"1.1.0-SNAPSHOT", snapMsg(2)}} {
 			dir := fmt.Sprintf("/work/lib%d", i)
@@ -72,10 +77,27 @@ func TestMaven(t *testing.T) {
 				f.Path = dir + strings.TrimPrefix(f.Path, "/work/lib")
 				files = append(files, f)
 			}
-			script = append(script, "cd "+dir+" && mvn -B -ntp -s /work/settings.xml deploy")
+			script = append(script, "cd "+dir+" && mvn -B -ntp -q -s /work/settings.xml deploy")
 		}
-		if code, out := RunClient(t, mavenImage, ClientOpts{Cmd: []string{"set -e\n" + strings.Join(script, "\n")}, Files: files, Mounts: mounts, Timeout: 15 * time.Minute}); code != 0 {
-			t.Fatalf("deploy 1.0.0 and two builds of 1.1.0-SNAPSHOT: exit %d\n%s", code, out)
+		script = append(script,
+			"rm -rf /root/.m2/repository/"+groupPath,
+			"cd /work/consumer",
+			"for v in 1.0.0 1.1.0-SNAPSHOT; do",
+			"mvn -B -ntp -q -U -s /work/consumer-settings.xml -Ddep.version=$v -Dmdep.outputFile=/tmp/cp-$v.txt org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath;",
+			`java -cp "$(cat /tmp/cp-$v.txt)" `+group+".Hello;",
+			"done",
+		)
+		code, out := RunClient(t, mavenImage, ClientOpts{Cmd: []string{"set -e\n" + strings.Join(script, "\n")}, Files: files, Mounts: mounts, Timeout: 15 * time.Minute})
+		if code != 0 {
+			t.Fatalf("deploy and resolve 1.0.0 and 1.1.0-SNAPSHOT: exit %d\n%s", code, out)
+		}
+		for _, want := range []string{releaseMsg, snapMsg(2)} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("consumer output missing %q:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, snapMsg(1)) {
+			t.Fatalf("consumer resolved the older snapshot build:\n%s", out)
 		}
 
 		// A release takes no other bytes.
@@ -99,37 +121,6 @@ func TestMaven(t *testing.T) {
 		missing := s.NewRequest(t, http.MethodGet, "/maven/"+repo+"/"+groupPath+"/hello/9.9.9/hello-9.9.9.jar", nil)
 		if resp, _ := s.Do(t, missing, Basic{writer, writerPass}); resp.StatusCode != http.StatusNotFound {
 			t.Fatalf("GET missing artifact: status %d, want 404", resp.StatusCode)
-		}
-
-		// Fresh consumer container: resolve from the server (token auth) and run both versions.
-		consumer := strings.Join([]string{
-			"set -e",
-			"rm -rf /root/.m2/repository/" + groupPath,
-			"cd /work/consumer",
-			"for v in 1.0.0 1.1.0-SNAPSHOT; do",
-			"mvn -B -ntp -q -U -s /work/settings.xml -Ddep.version=$v -Dmdep.outputFile=/tmp/cp-$v.txt org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath;",
-			`java -cp "$(cat /tmp/cp-$v.txt)" ` + group + ".Hello;",
-			"done",
-		}, "\n")
-		code, out := RunClient(t, mavenImage, ClientOpts{
-			Cmd: []string{consumer},
-			Files: []ContainerFile{
-				{Path: "/work/settings.xml", Content: mavenSettingsXML(writer, token)},
-				mavenConsumerProject(group, repoURL),
-			},
-			Mounts:  mounts,
-			Timeout: 15 * time.Minute,
-		})
-		if code != 0 {
-			t.Fatalf("consumer: exit %d\n%s", code, out)
-		}
-		for _, want := range []string{releaseMsg, snapMsg(2)} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("consumer output missing %q:\n%s", want, out)
-			}
-		}
-		if strings.Contains(out, snapMsg(1)) {
-			t.Fatalf("consumer resolved the older snapshot build:\n%s", out)
 		}
 	})
 }

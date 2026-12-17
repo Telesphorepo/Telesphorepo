@@ -66,6 +66,8 @@ func TestAudit(t *testing.T) {
 	t.Parallel()
 	// Its own server: it makes failed sign-ins, changes session_ttl and reads the whole audit log.
 	s := StartServer(t, ServerOpts{})
+	// Run filter checks first while no other file.upload events exist on this server.
+	t.Run("filters", func(t *testing.T) { testAuditFilters(t, s) })
 	repo, other := RandName("audit"), RandName("other")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	s.CreateRepo(t, other, "raw", false, nil)

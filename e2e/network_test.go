@@ -265,6 +265,9 @@ func TestClientIP(t *testing.T) {
 	if ip := signInIP(t, s, xff("203.0.113.10")); ip != peer {
 		t.Fatalf("after reset to the default: audit ip %q, want the peer %s", ip, peer)
 	}
+
+	t.Run("allowed networks", func(t *testing.T) { testAllowedNetworks(t, s) })
+	t.Run("custom ip lists", func(t *testing.T) { testCustomIPLists(t, s) })
 }
 
 type ipRule struct {
@@ -289,10 +292,7 @@ func putIPRules(t *testing.T, s *Server, repo string, in ipRules) ipRules {
 // address, and by anyone whose address is in its allowed networks; an address never takes access
 // away. The networks reach the format routes, the repo read routes, a group's members, the repo
 // lists and search. A public repo takes no networks.
-func TestAllowedNetworks(t *testing.T) {
-	t.Parallel()
-	// Its own server: it changes the trusted proxies, lists every repo and searches the server.
-	s := StartServer(t, ServerOpts{})
+func testAllowedNetworks(t *testing.T, s *Server) {
 	setTrustedProxies(t, s, []string{"private"})
 	repo := RandName("raw")
 	s.CreateRepo(t, repo, "raw", false, nil)
@@ -602,10 +602,7 @@ func TestPresetIPLists(t *testing.T) {
 // TestCustomIPLists covers the custom lists: create, edit, reference from allowed networks and the
 // trusted proxies (by list id), a rename that keeps every reference, and delete refused while in
 // use.
-func TestCustomIPLists(t *testing.T) {
-	t.Parallel()
-	// Its own server: it changes the trusted proxies and lists every custom IP list.
-	s := StartServer(t, ServerOpts{})
+func testCustomIPLists(t *testing.T, s *Server) {
 	setTrustedProxies(t, s, []string{"private"})
 
 	// Create: validation, then a list from scratch.
@@ -829,12 +826,9 @@ func TestIPRangeParse(t *testing.T) {
 	})
 }
 
-// TestTrustedProxyEnvList: TR_TRUSTED_PROXIES may name IP lists as "list:<name>"; the server
+// testTrustedProxyEnvList: TR_TRUSTED_PROXIES may name IP lists as "list:<name>"; the server
 // resolves them at startup and reports them as env_lists.
-func TestTrustedProxyEnvList(t *testing.T) {
-	t.Parallel()
-	// Its own server: it sets TR_TRUSTED_PROXIES.
-	s := StartServer(t, ServerOpts{Env: map[string]string{"TR_TRUSTED_PROXIES": "private,list:cloudflare"}})
+func testTrustedProxyEnvList(t *testing.T, s *Server) {
 	var trusted trustedLists
 	s.MustAPI(t, http.MethodGet, "/api/network/trusted-proxies", nil, s.Admin(), &trusted)
 	if len(trusted.Lists) != 0 || !slices.Equal(trusted.EnvLists, []string{"cloudflare"}) {

@@ -242,7 +242,27 @@ func (s *Server) RPMKey(t testing.TB, repo string, auth Auth) string {
 
 // Dnf is a running Fedora or RHEL-family container on TestNetwork whose own repositories are
 // removed (they need the internet). Each test adds its repositories.
-type Dnf struct{ c testcontainers.Container }
+type Dnf struct {
+	c  testcontainers.Container
+	mu sync.Mutex
+}
+
+// WithLock runs fn while holding d's lock, releasing it even if fn calls t.Fatal.
+func (d *Dnf) WithLock(t testing.TB, fn func()) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fn()
+}
+
+// Reset removes any test packages, repo definitions, imported RPM GPG keys and dnf caches so the
+// next locked caller starts clean on a shared dnf container.
+func (d *Dnf) Reset(t testing.TB) {
+	t.Helper()
+	d.MustExec(t, "reset dnf state", "rpm -e --allmatches e2e-anchor e2e-data >/dev/null 2>&1 || true\n"+
+		"rpm -e --allmatches $(rpm -qa 'gpg-pubkey*') >/dev/null 2>&1 || true\n"+
+		"rm -rf /etc/yum.repos.d/*.repo /etc/pki/rpm-gpg/RPM-GPG-KEY-* /var/cache/libdnf5/* /var/cache/dnf/*\n")
+}
 
 // StartDnf starts a container of image.
 func StartDnf(t testing.TB, image string) *Dnf {

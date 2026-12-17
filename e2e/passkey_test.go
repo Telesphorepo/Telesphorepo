@@ -94,8 +94,7 @@ func (k *securityKey) signInOK(t *testing.T, s *Server, user string) *Session {
 // the server did not request (Safari on iOS adds "appid" to a security key's answer).
 func TestPasskeySignIn(t *testing.T) {
 	t.Parallel()
-	// Its own server: a passkey's relying party is a domain name, so the server's name has a dot.
-	s := StartServer(t, ServerOpts{Alias: RandName("passkeys") + ".test"})
+	s := SharedServer(t)
 	user := RandName("pat")
 	s.CreateUser(t, user, "pat-password-1", s.ServerPerms(t)...)
 

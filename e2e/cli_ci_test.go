@@ -43,24 +43,29 @@ func TestCLIGitHubActions(t *testing.T) {
 		files := []ContainerFile{projectFile(s, "/work/app", repo), {Path: "/work/app/pom.xml", Content: ciPOM}}
 		job := map[string]string{"CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": repository, "GITHUB_SHA": sha}
 
-		code, out := c.run(t, mavenImage, "a job without id-token: write", "cd /work/app && telesphorepo publish", ClientOpts{Files: files, Env: job})
-		if code != 1 {
-			t.Fatalf("publish in a job without an identity token: exit %d, want 1:\n%s", code, out)
-		}
-		wantText(t, "publish in a job without an identity token", out, "permissions: id-token: write")
-
 		env := map[string]string{"ACTIONS_ID_TOKEN_REQUEST_URL": requestURL, "ACTIONS_ID_TOKEN_REQUEST_TOKEN": requestToken,
 			"GIT_COMMIT": "fedcba9876543210fedcba9876543210fedcba98"}
 		for k, v := range job {
 			env[k] = v
 		}
-		out = c.mustRun(t, mavenImage, "publish in GitHub Actions", "cd /work/app && telesphorepo publish", ClientOpts{Files: files, Env: env,
-			Mounts: map[string]string{M2Volume: "/root/.m2/repository"}})
-		wantText(t, "publish in GitHub Actions", out, "BUILD SUCCESS", "::add-mask::", oidcUnset)
+		out := c.mustRun(t, mavenImage, "publish in GitHub Actions", `set -e
+cd /work/app
+echo '=== no id-token ==='
+set +e
+(unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; telesphorepo publish)
+echo "no-token exit: $?"
+set -e
+echo '=== publish ==='
+telesphorepo publish
+echo '=== end ==='
+`, ClientOpts{Files: files, Env: env, Mounts: map[string]string{M2Volume: "/root/.m2/repository"}})
+		wantText(t, "publish in a job without an identity token", section(out, "no id-token"), "permissions: id-token: write", "no-token exit: 1")
+		pubOut := section(out, "publish")
+		wantText(t, "publish in GitHub Actions", pubOut, "BUILD SUCCESS", "::add-mask::", oidcUnset)
 		// The CLI masks each session token before Maven starts: no token appears without its mask line.
-		for _, m := range regexp.MustCompile(`trs_[A-Za-z0-9_-]{40,}`).FindAllString(out, -1) {
-			if !regexp.MustCompile(`::add-mask::` + regexp.QuoteMeta(m)).MatchString(out) {
-				t.Fatalf("publish in GitHub Actions printed a session token without masking it:\n%s", out)
+		for _, m := range regexp.MustCompile(`trs_[A-Za-z0-9_-]{40,}`).FindAllString(pubOut, -1) {
+			if !regexp.MustCompile(`::add-mask::` + regexp.QuoteMeta(m)).MatchString(pubOut) {
+				t.Fatalf("publish in GitHub Actions printed a session token without masking it:\n%s", pubOut)
 			}
 		}
 		if b := buildOf(t, s, repo, ciJar); b == nil || b.Provider != "github-actions" || b.Repository != repository || b.Revision != sha || b.Run != os.Getenv("GITHUB_RUN_ID") {

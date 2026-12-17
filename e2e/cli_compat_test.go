@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -138,9 +139,17 @@ echo '=== end ==='
 // a newer CLI.
 func TestCLICompat(t *testing.T) {
 	t.Parallel()
-	old := &cli{bin: BuildCLI(t, "v0.8.0", "", nil)}
-	newer := BuildCLI(t, "v1.0.0", compatNewChanges, map[string]string{"e2e_olderpaths.go": compatOlderPaths})
-	server := buildFutureServer(t, "v0.9.0", compatServerChanges, BuildCLI(t, "v0.9.0", compatServerChanges, nil))
+	var old *cli
+	var newer, server string
+	var wg sync.WaitGroup
+	wg.Go(func() { old = &cli{bin: BuildCLI(t, "v0.8.0", "", nil)} })
+	wg.Go(func() {
+		newer = BuildCLI(t, "v1.0.0", compatNewChanges, map[string]string{"e2e_olderpaths.go": compatOlderPaths})
+	})
+	wg.Go(func() {
+		server = buildFutureServer(t, "v0.9.0", compatServerChanges, BuildCLI(t, "v0.9.0", compatServerChanges, nil))
+	})
+	wg.Wait()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		opts.Files = append(opts.Files, ServerBinary(server))
 		// Its own server: it runs the server binary of v0.9.0.

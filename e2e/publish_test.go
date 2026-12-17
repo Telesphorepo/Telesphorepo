@@ -44,8 +44,10 @@ func wantAPIStatus(t *testing.T, what string, st int, b []byte, want ...int) {
 
 func TestPublishGate(t *testing.T) {
 	t.Parallel()
-	// Its own server: it changes publish.session_ttl, makes failed attempts and uses the device flow.
-	s := StartServer(t, ServerOpts{})
+	vol := NewDataVolume(t)
+	// Its own server: it changes publish.* settings, makes failed attempts, uses the device flow
+	// and edits the database for enrollment expiry at the end.
+	s := StartServer(t, ServerOpts{DataVolume: vol})
 	repo, other := RandName("pub"), RandName("other")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	s.CreateRepo(t, other, "raw", false, nil)
@@ -190,15 +192,31 @@ func TestPublishGate(t *testing.T) {
 	})
 
 	t.Run("expired device", func(t *testing.T) {
-		setSetting(t, s, "publish.device_ttl", "8s")
+		setSetting(t, s, "publish.device_ttl", "5s")
 		d := s.EnrollDevice(t, w)
 		setSetting(t, s, "publish.device_ttl", nil)
 		ps := mustSession(t, "mint")(s.Mint(t, d, repo))
-		time.Sleep(9 * time.Second)
+		time.Sleep(6 * time.Second)
 		resp, body := pubPut(t, s, repo, ps.Auth())
 		wantPublishRequired(t, resp, body)
 		st, b := s.API(t, http.MethodPost, "/api/publish/challenge", map[string]any{"device_id": d.ID}, nil)
 		wantAPIStatus(t, "challenge for an expired device", st, b, http.StatusUnauthorized)
+	})
+
+	t.Run("session max age", func(t *testing.T) {
+		setSetting(t, s, "publish.session_max_age", "1m")
+		defer setSetting(t, s, "publish.session_max_age", nil)
+		d := s.device(t, w)
+		nonce := s.Challenge(t, d.ID)
+		ps := mustSession(t, "mint a renewable session")(s.API(t, http.MethodPost, "/api/publish/sessions?renewable=1",
+			map[string]any{"device_id": d.ID, "repo": repo, "nonce": nonce, "signature": d.Sign(nonce, repo)}, nil))
+		var renewed struct {
+			ValidForMS int64 `json:"valid_for_ms"`
+		}
+		s.MustAPI(t, http.MethodPost, "/api/publish/sessions/"+ps.ID+"/renew", map[string]string{"renewal_key": ps.RenewalKey}, ps.Auth(), &renewed)
+		if renewed.ValidForMS <= 0 || renewed.ValidForMS > 60_000 {
+			t.Fatalf("a renewal under a 1m limit: valid for %d ms, want at most 60000", renewed.ValidForMS)
+		}
 	})
 
 	t.Run("manual session", func(t *testing.T) {
@@ -244,6 +262,9 @@ func TestPublishGate(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("device enrollment", func(t *testing.T) { testDeviceEnrollment(t, s) })
+	t.Run("device enrollment expiry", func(t *testing.T) { testDeviceEnrollmentExpiry(t, s, vol) })
 }
 
 // TestSecondFactorLogin covers the sign-in rule: a person with server permissions
@@ -370,10 +391,7 @@ func TestSecondFactorLogin(t *testing.T) {
 
 var userCodeRe = regexp.MustCompile(`^[A-Z]{4}-[A-Z]{4}$`)
 
-func TestDeviceEnrollment(t *testing.T) {
-	t.Parallel()
-	// Its own server: it uses the device flow and makes failed approvals (a wrong code).
-	s := StartServer(t, ServerOpts{})
+func testDeviceEnrollment(t *testing.T, s *Server) {
 	repo := RandName("dev")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	u, pw := RandName("dev"), "dev-pass-1234"
@@ -454,11 +472,7 @@ func TestDeviceEnrollment(t *testing.T) {
 
 // TestDeviceEnrollmentExpiry moves the expiry of an enrollment into the past in the database
 // while the server is stopped: the poll answers expired_token and the code can no longer be approved.
-func TestDeviceEnrollmentExpiry(t *testing.T) {
-	t.Parallel()
-	vol := NewDataVolume(t)
-	// Its own server: it edits the database and restarts the server.
-	s := StartServer(t, ServerOpts{DataVolume: vol})
+func testDeviceEnrollmentExpiry(t *testing.T, s *Server, vol string) {
 	u := RandName("dev")
 	s.CreateUser(t, u, "dev-pass-1234")
 	en, _ := s.StartEnrollment(t, "old laptop")

@@ -181,6 +181,10 @@ func TestSetupCodes(t *testing.T) {
 		}
 	})
 
+	// Run device self-revoke and token exchange before the DB-edit restart below.
+	t.Run("device self revoke", func(t *testing.T) { testDeviceSelfRevoke(t, s) })
+	t.Run("exchange session", func(t *testing.T) { testExchangeSession(t, s) })
+
 	t.Run("an expired code", func(t *testing.T) {
 		c := s.NewSetupCode(t, dev, repo)
 		s.RestartAfter(t, func() {
@@ -197,10 +201,7 @@ func TestSetupCodes(t *testing.T) {
 
 // TestDeviceSelfRevoke: a device revokes itself with its own signature (DELETE
 // /api/devices/self); its sessions end and the audit log names the device as the cause.
-func TestDeviceSelfRevoke(t *testing.T) {
-	t.Parallel()
-	// Its own server: it makes failed attempts (a forged signature) and reads every device.revoke event.
-	s := StartServer(t, ServerOpts{})
+func testDeviceSelfRevoke(t *testing.T, s *Server) {
 	repo := RandName("app")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	dev := RandName("dev")
@@ -251,10 +252,7 @@ func (b bearer) apply(r *http.Request) { r.Header.Set("Authorization", "Bearer "
 // is kept on request; its proof (trx.<device id>.<nonce>.<signature>) mints one session per repo
 // (POST /api/publish/sessions/exchange) and answers the same session again; a format read takes
 // the proof as the Basic password or the Bearer value, and a write does not.
-func TestExchangeSession(t *testing.T) {
-	t.Parallel()
-	// Its own server: it makes failed attempts (forged proofs).
-	s := StartServer(t, ServerOpts{})
+func testExchangeSession(t *testing.T, s *Server) {
 	repo, files := RandName("app"), RandName("files")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	s.CreateRepo(t, files, "raw", false, nil)

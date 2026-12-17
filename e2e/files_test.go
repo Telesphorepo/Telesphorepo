@@ -161,16 +161,16 @@ func mustUpload(t *testing.T, s *Server, repo string, auth Auth, fields map[stri
 
 // storedKeys lists the blob keys of the server's store: the S3 target's objects, or the fs
 // store on the data volume.
-func storedKeys(t *testing.T, opts ServerOpts) []string {
+func storedKeys(t *testing.T, s *Server, vol string) []string {
 	t.Helper()
 	var keys []string
-	if opts.S3 != nil {
-		for _, k := range opts.S3.ListKeys(t) {
-			keys = append(keys, strings.TrimPrefix(k, opts.S3.Prefix+"/"))
+	if s.S3 != nil {
+		for _, k := range s.S3.ListKeys(t) {
+			keys = append(keys, strings.TrimPrefix(k, s.S3.Prefix+"/"))
 		}
 		return keys
 	}
-	for k := range FSBlobs(t, opts.DataVolume) {
+	for k := range FSBlobs(t, vol) {
 		keys = append(keys, k)
 	}
 	return keys
@@ -454,7 +454,7 @@ func TestDelete(t *testing.T) {
 		}
 
 		// A delete leaves the blobs to the blob GC, whose grace (blobs.gc_grace) is not over yet.
-		keys := storedKeys(t, opts)
+		keys := storedKeys(t, s, opts.DataVolume)
 		for _, content := range []string{"x g/a/1.0/a-1.0.jar", "x g/b/1.0/b-1.0.jar", "raw one.bin", "raw dir/one.bin", "raw keep.bin"} {
 			if k := blobKey(sha256Hex([]byte(content))); !slices.Contains(keys, k) {
 				t.Fatalf("blob %s (%q) is gone before the blob GC (keys %v)", k, content, keys)

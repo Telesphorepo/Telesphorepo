@@ -32,6 +32,7 @@ func TestCLIDocker(t *testing.T) {
 		s.SetPerms(t, own, builder, "repo.download", "repo.publish")
 
 		t.Run("docker", func(t *testing.T) {
+			t.Parallel()
 			d := StartDindFile(t, c.bin, cliPath, 0o755, host)
 			out := d.MustExec(t, "setup", fmt.Sprintf("set -e\nln -sf telesphorepo /usr/local/bin/docker-credential-telesphorepo\nmkdir -p /work\ncd /work\ntelesphorepo setup '%s' 2>&1\nls -A /work\n",
 				s.NewSetupCode(t, builder, own).Link))
@@ -52,28 +53,34 @@ func TestCLIDocker(t *testing.T) {
 				t.Fatalf("publish log of %s: %+v, want a device session of builder", own, publishLog(t, s, own))
 			}
 
-			code, out := d.Exec(t, "echo other.example:5000 | docker-credential-telesphorepo get")
-			if code != 1 || strings.TrimSpace(out) != "credentials not found in native keychain" {
-				t.Fatalf("get for another host: exit %d: %s", code, out)
-			}
+			helperOut := d.MustExec(t, "credential helper checks", fmt.Sprintf(`set -e
+echo '=== other ==='
+set +e; echo other.example:5000 | docker-credential-telesphorepo get; echo "other exit: $?"; set -e
+echo '=== get ==='
+echo %[1]s | docker-credential-telesphorepo get
+echo '=== list ==='
+echo unused | docker-credential-telesphorepo list
+echo '=== store ==='
+set +e; echo '{}' | docker-credential-telesphorepo store; echo "store exit: $?"; set -e
+echo '=== end ==='
+`, host))
+			wantText(t, "get for another host", section(helperOut, "other"), "credentials not found in native keychain", "other exit: 1")
 			var cred struct{ ServerURL, Username, Secret string }
-			out = d.MustExec(t, "get", "echo "+host+" | docker-credential-telesphorepo get")
-			if json.Unmarshal([]byte(out), &cred) != nil || cred.ServerURL != host || cred.Username != "telesphorepo-device" || !strings.HasPrefix(cred.Secret, "trx.") {
-				t.Fatalf("get: %s, want a device proof for %s", out, host)
+			getOut := strings.TrimSpace(section(helperOut, "get"))
+			if json.Unmarshal([]byte(getOut), &cred) != nil || cred.ServerURL != host || cred.Username != "telesphorepo-device" || !strings.HasPrefix(cred.Secret, "trx.") {
+				t.Fatalf("get: %s, want a device proof for %s", getOut, host)
 			}
 			var hosts map[string]string
-			out = d.MustExec(t, "list", "echo unused | docker-credential-telesphorepo list")
-			if json.Unmarshal([]byte(out), &hosts) != nil || hosts[host] != "telesphorepo-device" {
-				t.Fatalf("list: %s, want %s", out, host)
+			listOut := strings.TrimSpace(section(helperOut, "list"))
+			if json.Unmarshal([]byte(listOut), &hosts) != nil || hosts[host] != "telesphorepo-device" {
+				t.Fatalf("list: %s, want %s", listOut, host)
 			}
-			code, out = d.Exec(t, "echo '{}' | docker-credential-telesphorepo store")
-			if code != 1 || !strings.Contains(out, "Run: telesphorepo login <server URL>") {
-				t.Fatalf("store: exit %d: %s", code, out)
-			}
+			wantText(t, "store", section(helperOut, "store"), "Run: telesphorepo login <server URL>", "store exit: 1")
 			dindScan(t, d, "push and pull", "")
 		})
 
 		t.Run("helm chart", func(t *testing.T) {
+			t.Parallel()
 			out := c.mustRun(t, helmImage, "publish a chart", `set -e
 mkdir -p /work
 cd /work

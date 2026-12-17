@@ -4,6 +4,9 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-jose/go-jose/v4"
 )
 
 // npmDoc is the part of a packument that the tests read.
@@ -97,7 +102,7 @@ if npm publish --force 2>/tmp/forced.log; then echo FORCED_ACCEPTED; else echo F
 				t.Fatalf("dist of %s: %+v, want a tarball ending in %s", name, v.Dist, wantTarball)
 			}
 			u, _ := url.Parse(v.Dist.Tarball)
-			tgz := getFollowS3(t, s, opts.S3, u.Path)
+			tgz := getFollowS3(t, s, s.S3, u.Path)
 			sum := sha512.Sum512(tgz)
 			if "sha512-"+base64.StdEncoding.EncodeToString(sum[:]) != v.Dist.Integrity {
 				t.Fatalf("tarball of %s: integrity of the bytes differs from %s", name, v.Dist.Integrity)
@@ -170,23 +175,13 @@ npm unpublish `+tools+`@1.1.0
 			t.Fatalf("tarball of an unpublished version: status %d, want 404", resp.StatusCode)
 		}
 
-		// A CI session writes (a dist-tag) but does not delete.
-		kc := newKeycloak(t)
-		kc.Start(t, s.InternalURL+"/api/auth/oidc/callback")
-		s.MustAPI(t, http.MethodPost, "/api/publish/trusts", map[string]any{"name": RandName("ci"), "issuer": kc.Issuer,
-			"audience": kcCIAudience, "claims": map[string][]string{"azp": {kcCIClientID}}, "repos": []string{hosted}}, s.Admin(), nil)
-		form := url.Values{"grant_type": {"client_credentials"}, "client_id": {kcCIClientID}, "client_secret": {kcCIClientSecret}}
-		resp, err := kc.Client(nil).PostForm(kc.Issuer+"/protocol/openid-connect/token", form)
-		if err != nil {
-			t.Fatalf("CI token from keycloak: %v", err)
-		}
-		var tok struct {
-			AccessToken string `json:"access_token"`
-		}
-		json.NewDecoder(resp.Body).Decode(&tok)
-		resp.Body.Close()
-		ci := Bearer{mustSession(t, "CI session")(s.OIDCSession(t, tok.AccessToken, hosted)).Token}
-		resp, _ = npmGet(t, s, hosted, tools, true, auth)
+		// A CI session writes (a dist-tag) but does not delete. Sign a real JWT against an inline
+		// JWKS on the trust policy instead of booting a second Keycloak container.
+		jwksJSON, ciJWT := localCIToken(t, "https://ci.e2e.test/"+RandName("iss"), "telesphorepo-e2e-ci", "e2e-ci")
+		s.MustAPI(t, http.MethodPost, "/api/publish/trusts", map[string]any{"name": RandName("ci"), "issuer": ciJWT.issuer,
+			"audience": ciJWT.aud, "claims": map[string][]string{"azp": {"e2e-ci"}}, "jwks": jwksJSON, "repos": []string{hosted}}, s.Admin(), nil)
+		ci := Bearer{mustSession(t, "CI session")(s.OIDCSession(t, ciJWT.token, hosted)).Token}
+		resp, _ := npmGet(t, s, hosted, tools, true, auth)
 		before := resp.Header.Get("ETag")
 		// npm dist-tag add: PUT -/package/<name>/dist-tags/<tag> with the version as a JSON string.
 		tagReq := s.NewRequest(t, http.MethodPut, "/npm/"+hosted+"/-/package/"+tools+"/dist-tags/ci", strings.NewReader(`"1.0.0"`))
@@ -260,6 +255,49 @@ func npmSection(out, name string) string {
 		rest = rest[:i+1]
 	}
 	return rest
+}
+
+type signedCIToken struct{ issuer, aud, token string }
+
+// localCIToken generates an ES256 key pair, returns its JWKS JSON document and a signed OIDC
+// identity token matching issuer, audience and azp for a trust policy with inline JWKS.
+func localCIToken(t *testing.T, issuer, aud, azp string) (string, signedCIToken) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwk := jose.JSONWebKey{Key: &key.PublicKey, KeyID: "e2e-1", Algorithm: string(jose.ES256), Use: "sig"}
+	jwksBytes, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: jose.JSONWebKey{Key: key, KeyID: "e2e-1"}}, (&jose.SignerOptions{}).WithType("JWT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	payload, err := json.Marshal(map[string]any{
+		"iss": issuer,
+		"sub": "e2e-job",
+		"aud": aud,
+		"azp": azp,
+		"jti": randHex(16),
+		"iat": now,
+		"exp": now + 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := signer.Sign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := obj.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(jwksBytes), signedCIToken{issuer: issuer, aud: aud, token: tok}
 }
 
 // assetPathsOf lists the asset paths of repo under prefix as the admin.

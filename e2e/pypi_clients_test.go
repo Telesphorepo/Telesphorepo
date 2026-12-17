@@ -12,9 +12,7 @@ import (
 	"strings"
 )
 
-// pythonImage is the Python client of the PyPI tests: the official python image (pip, and twine
-// and build installed with pip from pypi.org).
-var pythonImage = floatingImage("docker.io/library/python:3-slim")
+// pythonImage lives in dind_test.go (e2e || clients) so the import zone does not pull it.
 
 // pyNames returns a fresh project name and its import name, e.g. "tr-e2e-1a2b" and
 // "tr_e2e_1a2b".

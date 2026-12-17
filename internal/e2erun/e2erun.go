@@ -17,28 +17,26 @@ import (
 )
 
 const (
-	// ReferenceBudget is the time the tests of one zone may take on the reference computer, CI's
-	// e2e runner, from the first test to the last; the setup before them (the image build, the
-	// pulls) does not count. It keeps the suite small, lean and focused: a change that does not fit
-	// makes its tests leaner, it never raises ReferenceBudget.
-	ReferenceBudget = 4 * time.Minute
+	// ReferenceBudget is the time the entire suite (core, clients, and import together) may take
+	// on the reference computer, from the first zone to the last; the server image build and
+	// calibration do not count. Every test must finish and pass within it. It keeps the suite
+	// small, lean and focused: a change that does not fit makes its tests leaner, it never raises
+	// ReferenceBudget.
+	ReferenceBudget = 5 * time.Minute
 
-	// MaxRun is the most a whole run may take from its first zone on: the zones run one after
-	// another, and each zone's budget is at most what is left of MaxRun. It holds on any computer,
-	// however slow its calibration.
-	MaxRun = 10 * time.Minute
+	// ReferenceZoneBudget is the most any single zone may take on the reference computer, so no
+	// single zone can consume the whole 5-minute suite budget.
+	ReferenceZoneBudget = 3 * time.Minute
 
-	// ReferenceCalibration is the time of one calibration batch of "go tool task test" (a fixed
-	// piece of the work of the tests) on the reference computer, CI's e2e runner, which prints it
-	// at the start of each zone. A computer whose calibration takes longer gets a longer budget, a
-	// faster one a shorter (Budget).
-	ReferenceCalibration = 5 * time.Second
+	// ReferenceCalibration is the time of the calibration batch of "go tool task test" (a fixed
+	// piece of the work of the tests) on the reference computer. A computer whose calibration
+	// takes longer gets a longer budget, a faster one a shorter (Budget / ZoneBudget).
+	ReferenceCalibration = 1200 * time.Millisecond
 
-	// The budget of a computer stays within these multiples of ReferenceBudget, so a disturbed
-	// calibration cannot make it absurd. The floor is higher than the calibration alone suggests
-	// for a fast computer: much of a test's time (downloads from Maven Central or npm, JVM starts)
-	// does not shrink with a faster CPU, so a computer that calibrates twice as fast as CI runs the
-	// tests only a little faster.
+	// The budget of a computer stays within these multiples of the reference budget, so a
+	// disturbed calibration cannot make it absurd. The floor is higher than the calibration alone
+	// suggests for a fast computer: much of a test's time (downloads from registries, JVM starts)
+	// does not shrink with a faster CPU.
 	minBudgetScale, maxBudgetScale = 0.75, 3.0
 
 	// TicketEnv is the variable that carries the ticket of the run to the test binaries.
@@ -55,12 +53,21 @@ const (
 	RandNameBytes = 4
 )
 
-// Budget is the budget of the tests of one zone on a computer whose calibration took
+func budgetScale(calibration time.Duration) float64 {
+	scale := float64(calibration) / float64(ReferenceCalibration)
+	return min(max(scale, minBudgetScale), maxBudgetScale)
+}
+
+// Budget is the budget of a whole run (all zones together) on a computer whose calibration took
 // calibration: ReferenceBudget scaled by calibration / ReferenceCalibration, within 0.75x to 3x.
 func Budget(calibration time.Duration) time.Duration {
-	scale := float64(calibration) / float64(ReferenceCalibration)
-	scale = min(max(scale, minBudgetScale), maxBudgetScale)
-	return time.Duration(float64(ReferenceBudget) * scale).Round(time.Second)
+	return time.Duration(float64(ReferenceBudget) * budgetScale(calibration)).Round(time.Second)
+}
+
+// ZoneBudget is the budget of a single zone on a computer whose calibration took calibration:
+// ReferenceZoneBudget scaled by calibration / ReferenceCalibration, within 0.75x to 3x.
+func ZoneBudget(calibration time.Duration) time.Duration {
+	return time.Duration(float64(ReferenceZoneBudget) * budgetScale(calibration)).Round(time.Second)
 }
 
 // LeftoverVolume matches the volumes the harness names with RandName and DataVolumePrefix. The
@@ -114,7 +121,7 @@ func ReadRunning() (Running, error) {
 
 // ErrNoTicket is the refusal of a test binary that "go tool task test" did not start.
 var ErrNoTicket = fmt.Errorf("start the e2e tests with \"go tool task test\" (see AGENTS.md): it builds the image once, "+
-	"holds the tests of each zone to a budget (%s on CI's runner, %s for a whole run) and keeps a cooldown between the runs on this computer", ReferenceBudget, MaxRun)
+	"holds the whole suite to a calibrated budget (%s total, %s per zone on the reference machine) and keeps a cooldown between the runs on this computer", ReferenceBudget, ReferenceZoneBudget)
 
 // CheckTicket returns the run in progress when ticket is its ticket.
 func CheckTicket(ticket string) (Running, error) {

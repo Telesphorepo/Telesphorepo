@@ -16,12 +16,7 @@ const edgeCheckPath = "/.well-known/telesphorepo-edge/check"
 // it: the request of the check reaches the server itself, and the check says so. The reserved path
 // refuses a request without the nonce of a running check, and the Worker configuration routes the
 // path to the Worker. No Cloudflare account is needed.
-func TestEdgeCheck(t *testing.T) {
-	t.Parallel()
-	tg := StartSeaweedFS(t)
-	// Its own server: it runs on S3 and changes the edge settings.
-	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
-	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"edge.home_hint": "weur"}, s.Admin(), nil)
+func testEdgeCheck(t *testing.T, s *Server) {
 	host := s.Alias + ":8080"
 
 	type check struct {

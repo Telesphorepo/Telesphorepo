@@ -133,22 +133,27 @@ func TestDockerUploadHost(t *testing.T) {
 
 		// A new Docker engine keeps images in containerd, which pushes with the containerd pusher.
 		t.Run("docker containerd store", func(t *testing.T) {
-			d := StartDindArgs(t, "--insecure-registry="+mainHost)
+			t.Parallel()
+			d := SharedDind(t)
+			ctxDir := "/tmp/" + RandName("ctx")
 			img := mainHost + "/" + r + "/docker-containerd-store"
-			d.MustExec(t, "push and pull through the proxy", "set -e\n"+DockerScratchImage("/ctx", 5<<20)+fmt.Sprintf(`printf '%%s' '%[1]s' | docker login %[2]s -u pusher --password-stdin
-docker build -q -t %[3]s:v1 /ctx
+			d.MustExec(t, "push and pull through the proxy", "set -e\n"+DockerConfig()+DockerScratchImage(ctxDir, 2<<20)+fmt.Sprintf(`printf '%%s' '%[1]s' | docker login %[2]s -u pusher --password-stdin
+docker build -q -t %[3]s:v1 %[4]s
 docker push %[3]s:v1
 docker rmi %[3]s:v1
 docker pull %[3]s:v1
-`, token(), mainHost, img))
+rm -rf %[4]s
+`, token(), mainHost, img, ctxDir))
 		})
 		// Helm 4 refuses an upload Location on another host, so it pushes to the upload host by
 		// name: there the upload Location stays on that host. It pulls through the proxy.
 		uploadHost := srvAlias + ":8080"
 		t.Run("upload host answers on its own host", func(t *testing.T) {
-			s.MustAPI(t, http.MethodGet, "/docker/hosts", nil, nil, &hosts)
-			if hosts["registry"] != mainHost || hosts["upload"] != uploadHost {
-				t.Fatalf("GET /docker/hosts with direct uploads on: %v, want registry %s and upload %s", hosts, mainHost, uploadHost)
+			t.Parallel()
+			var h map[string]string
+			s.MustAPI(t, http.MethodGet, "/docker/hosts", nil, nil, &h)
+			if h["registry"] != mainHost || h["upload"] != uploadHost {
+				t.Fatalf("GET /docker/hosts with direct uploads on: %v, want registry %s and upload %s", h, mainHost, uploadHost)
 			}
 			req := s.NewRequest(t, http.MethodPost, "/v2/"+r+"/raw/blobs/uploads/", nil)
 			req.Host = uploadHost
@@ -167,6 +172,7 @@ docker pull %[3]s:v1
 		})
 
 		t.Run("helm", func(t *testing.T) {
+			t.Parallel()
 			tk := token()
 			code, out := RunClient(t, helmImage, ClientOpts{WorkingDir: "/tmp", Cmd: []string{fmt.Sprintf(`set -e
 cd /tmp

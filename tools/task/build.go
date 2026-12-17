@@ -196,34 +196,33 @@ names:
 	if err := ensurePodmanNetworks(ctx, eng, image); err != nil {
 		return err
 	}
-	// The zones run one after another: on one computer, zones side by side compete for its CPU and
-	// memory and finish later than in turn. Each zone gets the budget of its own calibration, at
-	// most what is left of the run's e2erun.MaxRun.
+	// Calibrate once per run, then run the zones sequentially within the calibrated total budget.
+	// Every zone gets at most ZoneBudget(cal) and at most what remains of Budget(cal).
+	cal, err := calibrate(ctx, eng, image)
+	if err != nil {
+		return fmt.Errorf("calibrate: %w", err)
+	}
+	runBudget := e2erun.Budget(cal)
+	zoneCap := e2erun.ZoneBudget(cal)
+	step("calibration %s (reference %s): %s for the whole run, up to %s per zone",
+		cal.Round(100*time.Millisecond), e2erun.ReferenceCalibration, bold(runBudget.String()), bold(zoneCap.String()))
+
 	env := []string{e2erun.TicketEnv + "=" + g.ticket, "E2E_IMAGE=" + image}
 	start := time.Now()
 	var failed []string
 	var last error
 	for _, zone := range zones {
-		left := (e2erun.MaxRun - time.Since(start)).Round(time.Second)
-		if left < time.Minute {
-			out.line(red("✗ ") + fmt.Sprintf("zone %s: not started, the run has used its %s", zone, e2erun.MaxRun))
+		left := (runBudget - time.Since(start)).Round(time.Second)
+		if left < 10*time.Second {
+			out.line(red("✗ ") + fmt.Sprintf("zone %s: not started, the run has used its %s budget", zone, runBudget))
 			failed, last = append(failed, zone), exitError{1}
 			continue
 		}
-		batches := 1
-		if shards == 0 {
-			batches = ciRunners[zone]
-		}
-		cal, err := calibrate(ctx, eng, image, batches)
-		if err != nil {
-			return fmt.Errorf("calibrate: %w", err)
-		}
-		budget := min(e2erun.Budget(cal), left)
+		budget := min(zoneCap, left)
 		if err := g.setBudget(cal, budget); err != nil {
 			return err
 		}
-		step("zone %s: calibration %s for %d CI runners' work (%s for one on CI): its tests have %s, %s left in the run",
-			zone, cal.Round(100*time.Millisecond), batches, e2erun.ReferenceCalibration, bold(budget.String()), left)
+		step("zone %s: budget %s (%s left in the %s run)", zone, bold(budget.String()), left, runBudget)
 
 		argv := append([]string{"go", "test"}, testZones[zone]...)
 		argv = append(argv, "./e2e/...", "-count=1", "-v")
@@ -245,10 +244,17 @@ names:
 			failed, last = append(failed, zone), childExit(err)
 		}
 	}
+	elapsed := time.Since(start).Round(time.Second)
+	if len(failed) == 0 && elapsed > runBudget {
+		out.line(red("✗ ") + fmt.Sprintf("run took %s, past its %s calibrated budget", elapsed, runBudget))
+		last = exitError{1}
+	} else if len(failed) == 0 {
+		step("run finished in %s of %s calibrated budget", bold(elapsed.String()), runBudget)
+	}
 	if len(zones) > 1 && len(failed) > 0 {
 		out.line(red("✗ ") + "failed zones: " + strings.Join(failed, ", "))
 	}
-	passed = len(failed) == 0
+	passed = len(failed) == 0 && last == nil
 	return last
 }
 

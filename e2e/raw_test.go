@@ -21,6 +21,9 @@ import (
 // network-internal host, so the request goes to the host endpoint with the original Host header.
 func rawGet(t *testing.T, s *Server, tg *S3Target, path string, auth Auth) (int, []byte) {
 	t.Helper()
+	if tg == nil {
+		tg = s.S3
+	}
 	resp, body := s.Do(t, s.NewRequest(t, http.MethodGet, path, nil), auth)
 	for i := 0; i < 5 && resp.StatusCode >= 300 && resp.StatusCode < 400; i++ {
 		loc, err := resp.Location()
@@ -134,7 +137,7 @@ func TestRaw(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
 		f := newRawFixture(t, ServerFor(t, opts), nil)
-		s, tg, repo, path, data, readerAuth := f.s, opts.S3, f.repo, f.path, f.data, f.readerAuth
+		s, tg, repo, path, data, readerAuth := f.s, f.s.S3, f.repo, f.path, f.data, f.readerAuth
 
 		t.Run("download with token", func(t *testing.T) {
 			rawWantGet(t, s, tg, path, readerAuth, data)

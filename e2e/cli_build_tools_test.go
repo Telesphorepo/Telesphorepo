@@ -45,7 +45,6 @@ func TestCLIMaven(t *testing.T) {
 		dev := RandName("dev")
 		s.CreateUser(t, dev, "dev-pass-1234")
 		s.SetPerms(t, repo, dev, "repo.download", "repo.publish")
-		devices := NewDataVolume(t)
 		group := "com.example.cli" + randHex(4)
 		gp := strings.ReplaceAll(group, ".", "/")
 		settings := mavenUserSettings(s.InternalURL + "/maven/" + central)
@@ -62,8 +61,11 @@ telesphorepo publish
 		t.Run("maven 3", func(t *testing.T) {
 			setSetting(t, s, "publish.session_ttl", "5s")
 			t.Cleanup(func() { setSetting(t, s, "publish.session_ttl", nil) })
-			// A fresh local repository, so every plugin comes through the mirror.
+			// Seed /tmp/m2 from the warmed cache minus maven-deploy-plugin so Maven fetches that
+			// plugin through the mirror without cold-downloading every Maven plugin from Central.
 			out := c.mustRun(t, mavenImage, "publish with Maven 3", `set -e
+cp -a /m2cache /tmp/m2
+rm -rf /tmp/m2/org/apache/maven/plugins/maven-deploy-plugin
 export REAL_MVN="$(command -v mvn)"
 mkdir -p /tmp/slow-maven
 cat > /tmp/slow-maven/mvn <<'EOF'
@@ -76,7 +78,7 @@ export PATH="/tmp/slow-maven:$PATH"
 `+publish, ClientOpts{
 				Files:  project("1.0.0"),
 				Env:    map[string]string{"E2E_LINK": s.NewSetupCode(t, dev, repo).Link, "MAVEN_ARGS": "-B -ntp -Dmaven.repo.local=/tmp/m2"},
-				Mounts: map[string]string{devices: "/root/.telesphorepo"},
+				Mounts: map[string]string{M2Volume: "/m2cache"},
 			})
 			wantText(t, "publish with Maven 3", out, "mvn deploy")
 			requireAssets(t, s, repo, gp+"/", gp+"/hello/1.0.0/hello-1.0.0.jar", gp+"/hello/1.0.0/hello-1.0.0.pom")
@@ -200,34 +202,39 @@ func TestCLIGradle(t *testing.T) {
 		dev := RandName("dev")
 		s.CreateUser(t, dev, "dev-pass-1234")
 		s.SetPerms(t, repo, dev, "repo.download", "repo.publish")
-		devices := NewDataVolume(t)
 		group := "com.example.g" + randHex(4)
-
-		out := c.mustRun(t, gradleImage, "gradle publish", `set -e
-cd /work/pub
-telesphorepo setup "$E2E_LINK"
-telesphorepo publish
-`, gradleOpts(gradlePubFiles(group, "http://"+other+":8080/m2"), devices, map[string]string{"E2E_LINK": s.NewSetupCode(t, dev, repo).Link}))
-		wantText(t, "gradle publish", out, "gradle publish", ":lib:publishLibPublicationToOtherRepository")
-		gp := strings.ReplaceAll(group, ".", "/")
-		id := group + ".greet"
-		marker := id + ".gradle.plugin"
-		requireAssets(t, s, repo, gp+"/", gp+"/lib/1.0/lib-1.0.jar", gp+"/greet/1.0/greet-1.0.jar")
-		requireAssets(t, s, repo, strings.ReplaceAll(id, ".", "/")+"/", strings.ReplaceAll(id, ".", "/")+"/"+marker+"/1.0/"+marker+"-1.0.pom")
 
 		plain := []ContainerFile{
 			{Path: "/work/plain/settings.gradle", Content: "rootProject.name = 'plain'\n"},
 			{Path: "/work/plain/gradle.properties", Content: gradleProperties},
 			{Path: "/work/plain/build.gradle", Content: "plugins {\n    id 'java'\n}\n"},
 		}
-		code, out := c.run(t, gradleImage, "gradle publish without maven-publish", `set -e
-cd /work/plain
+		files := append(gradlePubFiles(group, "http://"+other+":8080/m2"), plain...)
+		out := c.mustRun(t, gradleImage, "gradle publish", `set -e
+echo '=== pub ==='
+cd /work/pub
 telesphorepo setup "$E2E_LINK"
 telesphorepo publish
-`, gradleOpts(plain, devices, map[string]string{"E2E_LINK": s.NewSetupCode(t, dev, repo).Link}))
-		if code == 0 {
-			t.Fatalf("gradle publish without maven-publish: exit 0, want a failure:\n%s", out)
-		}
-		wantText(t, "gradle publish without maven-publish", out, "No project of this build applies maven-publish")
+echo '=== plain ==='
+cd /work/plain
+telesphorepo setup "$E2E_LINK2"
+set +e
+telesphorepo publish
+echo "plain exit: $?"
+set -e
+echo '=== end ==='
+`, gradleOpts(files, "", map[string]string{
+			"E2E_LINK":  s.NewSetupCode(t, dev, repo).Link,
+			"E2E_LINK2": s.NewSetupCode(t, dev, repo).Link,
+		}))
+		wantText(t, "gradle publish", section(out, "pub"), "gradle publish", ":lib:publishLibPublicationToOtherRepository")
+		gp := strings.ReplaceAll(group, ".", "/")
+		id := group + ".greet"
+		marker := id + ".gradle.plugin"
+		requireAssets(t, s, repo, gp+"/", gp+"/lib/1.0/lib-1.0.jar", gp+"/greet/1.0/greet-1.0.jar")
+		requireAssets(t, s, repo, strings.ReplaceAll(id, ".", "/")+"/", strings.ReplaceAll(id, ".", "/")+"/"+marker+"/1.0/"+marker+"-1.0.pom")
+		plainOut := section(out, "plain")
+		wantText(t, "gradle publish without maven-publish", plainOut, "No project of this build applies maven-publish")
+		wantNoText(t, "gradle publish without maven-publish", plainOut, "plain exit: 0")
 	})
 }

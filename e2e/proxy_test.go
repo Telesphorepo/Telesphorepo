@@ -187,8 +187,9 @@ func TestProxy(t *testing.T) {
 		}
 
 		// A changed maven-metadata.xml shows after metadata_ttl and not before; the recheck of an
-		// unchanged file uses 304. The test uses 3 s: checked_at has a resolution of one second.
-		s.MustAPI(t, http.MethodPatch, "/api/repos/"+central, map[string]any{"proxy": map[string]any{"metadata_ttl": 3, "not_found_ttl": 3}}, s.Admin(), nil)
+		// unchanged file uses 304. A remote 404 is remembered for not_found_ttl (overlapped with
+		// the second metadata_ttl wait).
+		s.MustAPI(t, http.MethodPatch, "/api/repos/"+central, map[string]any{"proxy": map[string]any{"metadata_ttl": 2, "not_found_ttl": 2}}, s.Admin(), nil)
 		mdRel := groupPath + "/hello/maven-metadata.xml"
 		mdURL := "/maven/" + central + "/" + mdRel
 		// The proxy caches the file first (a fixed version needs no maven-metadata.xml, so the
@@ -196,7 +197,7 @@ func TestProxy(t *testing.T) {
 		if st, b := rawGet(t, s, opts.S3, mdURL, nil); st != http.StatusOK {
 			t.Fatalf("GET %s: status %d: %s", mdURL, st, b)
 		}
-		time.Sleep(4 * time.Second)
+		time.Sleep(3 * time.Second)
 		st, before := rawGet(t, s, opts.S3, mdURL, nil)
 		if st != http.StatusOK {
 			t.Fatalf("GET %s: status %d", mdURL, st)
@@ -211,12 +212,7 @@ func TestProxy(t *testing.T) {
 		if _, now := rawGet(t, s, opts.S3, mdURL, nil); strings.Contains(string(now), "0.0.1-e2e") {
 			t.Fatalf("the changed metadata shows before metadata_ttl:\n%s", now)
 		}
-		time.Sleep(4 * time.Second)
-		if _, now := rawGet(t, s, opts.S3, mdURL, nil); !strings.Contains(string(now), "0.0.1-e2e") {
-			t.Fatalf("the changed metadata does not show after metadata_ttl:\n%s", now)
-		}
-
-		// A remote 404 is remembered for not_found_ttl.
+		// Start the remembered-404 check now so one 3s sleep covers both TTLs.
 		late := "com/e2e/late/1.0/late-1.0.txt"
 		for range 2 {
 			if st, b := rawGet(t, s, opts.S3, "/maven/"+central+"/"+late, nil); st != http.StatusNotFound {
@@ -232,7 +228,10 @@ func TestProxy(t *testing.T) {
 		if st, _ := rawGet(t, s, opts.S3, "/maven/"+central+"/"+late, nil); st != http.StatusNotFound {
 			t.Fatalf("a remembered 404: status %d, want 404 until not_found_ttl", st)
 		}
-		time.Sleep(4 * time.Second)
+		time.Sleep(3 * time.Second)
+		if _, now := rawGet(t, s, opts.S3, mdURL, nil); !strings.Contains(string(now), "0.0.1-e2e") {
+			t.Fatalf("the changed metadata does not show after metadata_ttl:\n%s", now)
+		}
 		rawWantGet(t, s, opts.S3, "/maven/"+central+"/"+late, nil, []byte("late file"))
 
 		// A proxy is read-only.
@@ -400,14 +399,15 @@ func remoteFailures(t testing.TB, s *Server, repo, path string) int {
 // serves the same bytes afterwards.
 func TestProxyStream(t *testing.T) {
 	t.Parallel()
+	// One remote shared by the fs and seaweedfs subtests, each with its own repo on it so its
+	// access log counts stay separate.
+	remote := StartServer(t, ServerOpts{})
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		// Its own server: the remote, whose access log shows each request the proxy makes.
-		remote := StartServer(t, ServerOpts{})
 		s := ServerFor(t, opts)
 		up := RandName("upstream")
 		remote.CreateRepo(t, up, "maven", true, nil)
 		single, together := "com/e2e/big/1.0/big-1.0.jar", "com/e2e/big/2.0/big-2.0.jar"
-		files := map[string][]byte{single: rawRandom(t, 24<<20), together: rawRandom(t, 16<<20)}
+		files := map[string][]byte{single: rawRandom(t, 8<<20), together: rawRandom(t, 6<<20)}
 		for p, b := range files {
 			mavenPut(t, remote, remote.AdminUser, up, p, b)
 		}
@@ -427,13 +427,13 @@ func TestProxyStream(t *testing.T) {
 		case resp.Header.Get("Content-Type") != "application/java-archive":
 			t.Fatalf("streamed GET through the proxy: Content-Type %q", resp.Header.Get("Content-Type"))
 		}
-		rawWantGet(t, s, opts.S3, "/maven/"+central+"/"+single, nil, files[single])
+		rawWantGet(t, s, s.S3, "/maven/"+central+"/"+single, nil, files[single])
 
 		var wg sync.WaitGroup
 		errs := make([]string, 3)
 		for i := range errs {
 			wg.Go(func() {
-				st, b := rawGet(t, s, opts.S3, "/maven/"+central+"/"+together, nil)
+				st, b := rawGet(t, s, s.S3, "/maven/"+central+"/"+together, nil)
 				if st != http.StatusOK || !bytes.Equal(b, files[together]) {
 					errs[i] = fmt.Sprintf("status %d, %d bytes", st, len(b))
 				}

@@ -12,9 +12,11 @@ import (
 	"go/types"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,12 +40,13 @@ const (
 	scanEnd   = "=== e2e secret scan end ==="
 )
 
-// secretScan prints each file of the root file system of the container, and of the folders in
-// $E2E_SCAN, that holds a session token, a setup code or $E2E_SECRET. find -xdev stays on one
-// file system, so /proc, /sys, /dev and the volumes of build caches stay out. A token starts a
-// word: C++ symbols in compilers (cc1plus, rustdoc) hold "trs_" inside longer names such as "attrs_".
+// secretScan prints each file in writable directories and mounted volumes ($E2E_SCAN) that holds a
+// session token, a setup code or $E2E_SECRET. Limiting to writable user/work/config directories
+// avoids grepping tens of thousands of untouched SDK/compiler files in /usr, /lib and /opt on
+// every container exit. A token starts a word so compiler symbols like "attrs_" never match.
 const secretScan = `echo '` + scanBegin + `'
-for d in / $E2E_SCAN; do
+for d in /root /tmp /work /home /etc /var/tmp /var/jenkins_home $E2E_SCAN; do
+	[ -e "$d" ] || continue
 	find "$d" -xdev -type f -size -65536k -print0 2>/dev/null | xargs -0 -r grep -lE '(^|[^A-Za-z0-9_])trsu?_[A-Za-z0-9_-]{40,}' 2>/dev/null
 	if [ -n "${E2E_SECRET:-}" ]; then
 		find "$d" -xdev -type f -size -65536k -print0 2>/dev/null | xargs -0 -r grep -lF -e "$E2E_SECRET" 2>/dev/null
@@ -85,8 +88,36 @@ func scanned(t testing.TB, what, out string) string {
 // cli is a CLI binary for the client containers.
 type cli struct{ bin string }
 
-// newCLI builds the CLI of this repo (a dev build).
-func newCLI(t testing.TB) *cli { return &cli{bin: BuildCLI(t, "", "", nil)} }
+var devCLI struct {
+	once sync.Once
+	bin  string
+}
+
+// newCLI builds the CLI of this repo (a dev build) once per test run.
+func newCLI(t testing.TB) *cli {
+	t.Helper()
+	devCLI.once.Do(func() {
+		dir, err := os.MkdirTemp("", "telesphorepo-e2e-cli-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		onRunEnd(func() { _ = os.RemoveAll(dir) })
+		built := BuildCLI(t, "", "", nil)
+		dst := filepath.Join(dir, "telesphorepo")
+		b, err := os.ReadFile(built)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, b, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		devCLI.bin = dst
+	})
+	if devCLI.bin == "" {
+		t.Fatal("building the CLI binary failed in another test")
+	}
+	return &cli{bin: devCLI.bin}
+}
 
 // opts returns opts that run script with the CLI at cliPath, as root with HOME=/root and
 // NO_COLOR=1 (opts can set others): the lines under script(1) have a terminal, and NO_COLOR keeps
@@ -103,7 +134,7 @@ func (c *cli) opts(script string, opts ClientOpts) ClientOpts {
 	}
 	var scan []string
 	for vol, target := range opts.Mounts {
-		if vol != M2Volume && vol != GradleVolume {
+		if vol != M2Volume && vol != GradleVolume && vol != PipVolume && vol != PowerShellVolume {
 			scan = append(scan, target)
 		}
 	}
@@ -293,7 +324,7 @@ func (r *clientRun) waitOutput(t testing.TB, re *regexp.Regexp, timeout time.Dur
 		if time.Now().After(deadline) {
 			t.Fatalf("client %s printed no %q within %s:\n%s", r.image, re, timeout, out)
 		}
-		time.Sleep(time.Second)
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
@@ -312,7 +343,7 @@ func (r *clientRun) wait(t testing.TB, timeout time.Duration) (int, string) {
 		if time.Now().After(deadline) {
 			t.Fatalf("client %s still running after %s:\n%s", r.image, timeout, containerLogs(r.c))
 		}
-		time.Sleep(time.Second)
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 

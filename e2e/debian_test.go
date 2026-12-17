@@ -59,29 +59,28 @@ func TestDebian(t *testing.T) {
 		}
 		// A repo of only "all" packages: its Release still lists the configured architectures, and
 		// each binary-<arch>/Packages holds the "all" packages, so apt on any of them reads its own
-		// index with no "doesn't support architecture" notice (debAptInstall fails on one). The
-		// index is not the store: on fs only.
-		if opts.S3 == nil {
-			allRepo := RandName("deball")
+		// index with no "doesn't support architecture" notice. Prepared here and installed in the
+		// same apt container as repo below (on fs only).
+		var allRepo, allKey string
+		if s.S3 == nil {
+			allRepo = RandName("deball")
 			s.CreateRepo(t, allRepo, "debian", false, map[string]any{"architectures": archs})
 			s.SetPerms(t, allRepo, writer, "repo.download", "repo.publish")
 			s.SetPerms(t, allRepo, reader, "repo.download")
 			debMustUpload(t, s, allRepo, pkgs.hello1, Basic{User: "ci", Pass: PublishToken(t, s, writer, allRepo)}, "e2e-hello", "1.0", "all")
 			s.WaitDebianIndexed(t, allRepo)
-			if out := debAptInstallOf(t, s, allRepo, reader, readerPass, s.DebianKey(t, allRepo, rauth), "e2e-hello"); !strings.Contains(out, "RESULT: hello 1.0\n") {
-				t.Fatalf("apt install from a repo of only \"all\" packages:\n%s", out)
-			}
+			allKey = s.DebianKey(t, allRepo, rauth)
 		}
 
 		debMustUpload(t, s, repo, pkgs.native, w, "e2e-native", "1.0", pkgs.arch)
 
 		poolPath := "pool/main/e/e2e-hello/e2e-hello_1.0_all.deb"
-		if st, b := debGet(t, s, opts.S3, "/debian/"+repo+"/"+poolPath, rauth); st != http.StatusOK || !bytes.Equal(b, pkgs.hello1) {
+		if st, b := debGet(t, s, s.S3, "/debian/"+repo+"/"+poolPath, rauth); st != http.StatusOK || !bytes.Equal(b, pkgs.hello1) {
 			t.Fatalf("GET pool file: status %d, %d bytes (want %d identical bytes)", st, len(b), len(pkgs.hello1))
 		}
-		if opts.S3 != nil {
+		if s.S3 != nil {
 			want := blobKey(sha256Hex(pkgs.hello1))
-			if !slices.ContainsFunc(opts.S3.ListKeys(t), func(k string) bool { return strings.HasSuffix(k, want) }) {
+			if !slices.ContainsFunc(s.S3.ListKeys(t), func(k string) bool { return strings.HasSuffix(k, want) }) {
 				t.Fatalf("S3 bucket has no key ending in %s", want)
 			}
 		}
@@ -89,13 +88,61 @@ func TestDebian(t *testing.T) {
 		s.WaitDebianIndexed(t, repo)
 		key := s.DebianKey(t, repo, rauth)
 
-		out := debAptInstall(t, s, repo, reader, readerPass, key)
-		if !strings.Contains(out, "RESULT: hello 1.0\n") || !strings.Contains(out, "NATIVE: native "+pkgs.arch) {
-			t.Fatalf("apt install of 1.0 did not produce expected output:\n%s", out)
+		if allRepo != "" {
+			// Check the all-only repo first, then switch sources to repo in the same container.
+			sourcesAll := fmt.Sprintf("Types: deb\nURIs: %s/debian/%s\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/tr-all.asc\n", s.InternalURL, allRepo)
+			sources := fmt.Sprintf("Types: deb\nURIs: %s/debian/%s\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/tr.asc\n", s.InternalURL, repo)
+			authConf := fmt.Sprintf("machine http://%s:8080/debian/%s login %s password %s\nmachine http://%s:8080/debian/%s login %s password %s\n",
+				s.Alias, allRepo, reader, readerPass, s.Alias, repo, reader, readerPass)
+			script := `#!/bin/sh
+set -e
+rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list
+cp /tmp/tr-all.sources /etc/apt/sources.list.d/tr.sources
+if ! apt-get update >/tmp/update-all.log 2>&1; then cat /tmp/update-all.log; exit 1; fi
+cat /tmp/update-all.log
+echo '=== end of apt-get update all ==='
+apt-get install -y --no-install-recommends e2e-hello
+echo "ALL_RESULT: $(e2e-hello)"
+apt-get remove -y e2e-hello >/dev/null
+cp /tmp/tr.sources /etc/apt/sources.list.d/tr.sources
+if ! apt-get update >/tmp/update.log 2>&1; then cat /tmp/update.log; exit 1; fi
+cat /tmp/update.log
+echo '=== end of apt-get update ==='
+apt-get install -y --no-install-recommends e2e-hello e2e-native
+echo "RESULT: $(e2e-hello)"
+echo "NATIVE: $(e2e-native)"
+`
+			code, out := RunClient(t, debImage, ClientOpts{
+				Cmd: []string{"sh", "/apt-both.sh"},
+				Files: []ContainerFile{
+					{Content: script, Path: "/apt-both.sh", Mode: 0o755},
+					{Content: allKey, Path: "/etc/apt/keyrings/tr-all.asc"},
+					{Content: key, Path: "/etc/apt/keyrings/tr.asc"},
+					{Content: sourcesAll, Path: "/tmp/tr-all.sources"},
+					{Content: sources, Path: "/tmp/tr.sources"},
+					{Content: authConf, Path: "/etc/apt/auth.conf.d/tr.conf", Mode: 0o644},
+				},
+			})
+			if code != 0 {
+				t.Fatalf("apt client exited %d:\n%s", code, out)
+			}
+			for _, bad := range []string{"NO_PUBKEY", "not signed", "insecure", "Err:", "doesn't support architecture"} {
+				if strings.Contains(out, bad) {
+					t.Fatalf("apt-get output contains %q:\n%s", bad, out)
+				}
+			}
+			if !strings.Contains(out, "ALL_RESULT: hello 1.0\n") || !strings.Contains(out, "RESULT: hello 1.0\n") || !strings.Contains(out, "NATIVE: native "+pkgs.arch) {
+				t.Fatalf("apt install of 1.0 did not produce expected output:\n%s", out)
+			}
+		} else {
+			out := debAptInstall(t, s, repo, reader, readerPass, key)
+			if !strings.Contains(out, "RESULT: hello 1.0\n") || !strings.Contains(out, "NATIVE: native "+pkgs.arch) {
+				t.Fatalf("apt install of 1.0 did not produce expected output:\n%s", out)
+			}
 		}
 
 		// A second version: the incremental rebuild lists it in the index (the index, on fs only).
-		if opts.S3 == nil {
+		if s.S3 == nil {
 			debMustUpload(t, s, repo, pkgs.hello2, wauth(), "e2e-hello", "2.0", "all")
 			s.WaitDebianIndexed(t, repo)
 			p := "/debian/" + repo + "/dists/trixie/main/binary-" + pkgs.arch + "/Packages"
@@ -103,10 +150,11 @@ func TestDebian(t *testing.T) {
 				t.Fatalf("GET %s after the 2.0 upload: status %d, want 200 with Version: 2.0:\n%s", p, st, b)
 			}
 			debCheckSecurity(t, s, repo, wauth(), rauth)
+			debCheckIndexes(t, s, s.S3, repo, rauth, key)
+			debCheckArchRemoval(t, s, s.S3, repo, archs, pkgs.arch, rauth)
+		} else {
+			debCheckIndexes(t, s, s.S3, repo, rauth, key)
 		}
-
-		debCheckIndexes(t, s, opts.S3, repo, rauth, key)
-		debCheckArchRemoval(t, s, opts.S3, repo, archs, pkgs.arch, rauth)
 	})
 }
 
@@ -169,6 +217,9 @@ func debMustUpload(t *testing.T, s *Server, repo string, deb []byte, auth Auth, 
 // network-internal host, so the request is sent to the host endpoint with the original Host header.
 func debGet(t *testing.T, s *Server, tg *S3Target, path string, auth Auth) (int, []byte) {
 	t.Helper()
+	if tg == nil {
+		tg = s.S3
+	}
 	resp, body := s.Do(t, s.NewRequest(t, http.MethodGet, path, nil), auth)
 	for i := 0; i < 5 && resp.StatusCode >= 300 && resp.StatusCode < 400; i++ {
 		loc, err := resp.Location()

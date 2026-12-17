@@ -139,6 +139,13 @@ func TestSettingsLiveUpdateAndEnvLock(t *testing.T) {
 	if st, b := s.API(t, http.MethodPatch, "/api/settings", map[string]any{"max_json_size": "lots"}, s.Admin()); st != http.StatusBadRequest {
 		t.Fatalf("invalid value: status %d, want 400: %s", st, b)
 	}
+
+	// Share this settings-mutation server for size/duration parsing, bogus-S3 rejection, identity
+	// customization, and restart persistence (last).
+	t.Run("size and duration", func(t *testing.T) { testSettingsSizeAndDuration(t, s) })
+	t.Run("storage bogus s3 refused", func(t *testing.T) { testSettingsStorageBogusS3Refused(t, s) })
+	t.Run("identity", func(t *testing.T) { testIdentity(t, s) })
+	t.Run("survive restart", func(t *testing.T) { testSettingsSurviveRestart(t, s) })
 }
 
 // signInAt signs user in through the UI sign-in routes (the password, then a TOTP code when the
@@ -268,12 +275,9 @@ func TestBaseURLFromFirstSignIn(t *testing.T) {
 	})
 }
 
-// TestSettingsSurviveRestart checks that stored settings, a secret among them, come back from the
+// testSettingsSurviveRestart checks that stored settings, a secret among them, come back from the
 // database after a restart, and that the secret stays hidden.
-func TestSettingsSurviveRestart(t *testing.T) {
-	t.Parallel()
-	// Its own server: it changes settings and restarts the server.
-	s := StartServer(t, ServerOpts{})
+func testSettingsSurviveRestart(t *testing.T, s *Server) {
 	const secret = "restart-client-secret"
 	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{
 		"max_json_size":       2048,
@@ -306,12 +310,9 @@ func TestSettingsSurviveRestart(t *testing.T) {
 	}
 }
 
-// TestSettingsSizeAndDuration checks the friendly input and the display text of size and
+// testSettingsSizeAndDuration checks the friendly input and the display text of size and
 // duration settings.
-func TestSettingsSizeAndDuration(t *testing.T) {
-	t.Parallel()
-	// Its own server: it changes max_upload_size and publish.device_ttl.
-	s := StartServer(t, ServerOpts{})
+func testSettingsSizeAndDuration(t *testing.T, s *Server) {
 	patch := func(key string, v any) {
 		t.Helper()
 		s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{key: v}, s.Admin(), nil)
@@ -355,11 +356,18 @@ func TestSettingsSizeAndDuration(t *testing.T) {
 	}
 }
 
-// TestSettingsSizeEnv checks that TR_MAX_UPLOAD_SIZE with a unit limits uploads.
+// TestSettingsSizeEnv checks startup environment variables on one server: TR_MAX_UPLOAD_SIZE with
+// a unit, TR_TRUSTED_PROXIES referencing an IP list, and TR_REPO_DOMAINS naming the base URL host.
 func TestSettingsSizeEnv(t *testing.T) {
 	t.Parallel()
-	// Its own server: it sets TR_MAX_UPLOAD_SIZE.
-	s := StartServer(t, ServerOpts{Env: map[string]string{"TR_MAX_UPLOAD_SIZE": "1MiB"}})
+	alias := RandName("env") + ".test"
+	line := alias + "=" + RandName("files")
+	// Its own server: it sets startup env vars (TR_MAX_UPLOAD_SIZE, TR_TRUSTED_PROXIES, TR_REPO_DOMAINS).
+	s := StartServer(t, ServerOpts{Alias: alias, Env: map[string]string{
+		"TR_MAX_UPLOAD_SIZE": "1MiB",
+		"TR_TRUSTED_PROXIES": "private,list:cloudflare",
+		"TR_REPO_DOMAINS":    line,
+	}})
 	items, _ := listSettings(t, s)
 	if got := items["max_upload_size"]; got.Source != "env" || string(got.Value) != "1048576" || got.Display != "1 MiB" {
 		t.Fatalf("max_upload_size from env: %+v", got)
@@ -382,6 +390,25 @@ func TestSettingsSizeEnv(t *testing.T) {
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("2 MiB PUT with a 1 MiB limit: status %d, want 413", resp.StatusCode)
 	}
+
+	t.Run("trusted proxies env list", func(t *testing.T) { testTrustedProxyEnvList(t, s) })
+	t.Run("base URL host in TR_REPO_DOMAINS", func(t *testing.T) {
+		req := s.NewRequest(t, http.MethodGet, "/", nil)
+		req.Host = alias + ":8080"
+		resp, b := s.Do(t, req, nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(string(b)), "<html") {
+			t.Fatalf("the UI at the base URL host: status %d: %.200s", resp.StatusCode, b)
+		}
+		req = s.NewRequest(t, http.MethodGet, "/api/me", nil)
+		req.Host = alias + ":8080"
+		resp, b = s.Do(t, req, s.AdminBasic())
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), s.AdminUser) {
+			t.Fatalf("the API at the base URL host: status %d: %s", resp.StatusCode, b)
+		}
+		if logs := s.Logs(t); !strings.Contains(logs, "repo_domains") || !strings.Contains(logs, line) {
+			t.Fatalf("the log names no skipped line %s:\n%s", line, tail(logs, 2000))
+		}
+	})
 }
 
 func putGetMaven(t *testing.T, s *Server, repo, name, content string) {
@@ -397,13 +424,10 @@ func putGetMaven(t *testing.T, s *Server, repo, name, content string) {
 	}
 }
 
-// TestSettingsStorageBogusS3Refused: the storage test and a switch to an S3 store that does not
+// testSettingsStorageBogusS3Refused: the storage test and a switch to an S3 store that does not
 // answer fail and leave the settings as they were; an empty endpoint needs a region, and an
 // endpoint with a path is refused.
-func TestSettingsStorageBogusS3Refused(t *testing.T) {
-	t.Parallel()
-	// Its own server: it sends changes of the store (PATCH /api/settings), which must be refused.
-	s := StartServer(t, ServerOpts{})
+func testSettingsStorageBogusS3Refused(t *testing.T, s *Server) {
 	repo := RandName("mvn")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	bogus := map[string]any{

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,48 +81,51 @@ func TestArch(t *testing.T) {
 		}
 
 		key := s.ArchKey(t, repo, rauth)
-		p := StartPacman(t)
-		p.Trust(t, key)
-		p.AddRepo(t, repo, archServer(s, reader, readerPass))
-		out := p.MustExec(t, "pacman install", "pacman -Sy --noconfirm e2e-anchor e2e-data && e2e-anchor && e2e-data")
-		archWant(t, "pacman install", out, "anchor 1.0.0\n", "data 1.0.0\n")
-		if opts.S3 != nil {
-			return // the rest is the index, not the store
-		}
+		p := SharedPacman(t)
+		p.WithLock(t, func() {
+			p.Reset(t)
+			p.Trust(t, key)
+			p.AddRepo(t, repo, archServer(s, reader, readerPass))
+			out := p.MustExec(t, "pacman install", "pacman -Sy --noconfirm e2e-anchor e2e-data && e2e-anchor && e2e-data")
+			archWant(t, "pacman install", out, "anchor 1.0.0\n", "data 1.0.0\n")
+			if s.S3 != nil {
+				return // the rest is the index, not the store
+			}
 
-		// A newer version: pacman -Syu upgrades to it.
-		archMustUpload(t, s, repo, pkgs.anchor11, wauth(), "e2e-anchor", "1.1.0-1", "x86_64")
-		s.WaitDebianIndexed(t, repo)
-		out = p.MustExec(t, "pacman upgrade", "pacman -Syu --noconfirm && e2e-anchor")
-		archWant(t, "pacman upgrade", out, "anchor 1.1.0\n")
+			// A newer version: pacman -Syu upgrades to it.
+			archMustUpload(t, s, repo, pkgs.anchor11, wauth(), "e2e-anchor", "1.1.0-1", "x86_64")
+			s.WaitDebianIndexed(t, repo)
+			out = p.MustExec(t, "pacman upgrade", "pacman -Syu --noconfirm && e2e-anchor")
+			archWant(t, "pacman upgrade", out, "anchor 1.1.0\n")
 
-		// The files index, and an older version by its URL with its signature beside it.
-		out = p.MustExec(t, "pacman -F", "pacman -Fy >/dev/null && pacman -F usr/bin/e2e-anchor")
-		archWant(t, "pacman -F", out, repo+"/e2e-anchor 1.1.0-1")
-		url := strings.Replace(archServer(s, reader, readerPass), "$repo/$arch", repo+"/"+pool, 1)
-		out = p.MustExec(t, "pacman -U of an older version", "pacman -U --noconfirm '"+url+"' && e2e-anchor")
-		archWant(t, "pacman -U of an older version", out, "anchor 1.0.0\n")
+			// The files index, and an older version by its URL with its signature beside it.
+			out = p.MustExec(t, "pacman -F", "pacman -Fy >/dev/null && pacman -F usr/bin/e2e-anchor")
+			archWant(t, "pacman -F", out, repo+"/e2e-anchor 1.1.0-1")
+			url := strings.Replace(archServer(s, reader, readerPass), "$repo/$arch", repo+"/"+pool, 1)
+			out = p.MustExec(t, "pacman -U of an older version", "pacman -U --noconfirm '"+url+"' && e2e-anchor")
+			archWant(t, "pacman -U of an older version", out, "anchor 1.0.0\n")
 
-		// A signature goes only with its package; deleting the newest version gives its entry
-		// back to the older one.
-		if st, _ := deleteFiles(t, s, repo, "path", pool+".sig", s.Admin()); st != http.StatusBadRequest {
-			t.Fatalf("delete the signature of a package alone: status %d, want 400", st)
-		}
-		mustDelete(t, s, repo, "path", "pool/e2e-anchor/e2e-anchor-1.1.0-1-x86_64.pkg.tar.zst", s.Admin(), 2)
-		s.WaitDebianIndexed(t, repo)
-		out = p.MustExec(t, "pacman after a delete", "pacman -Sy >/dev/null && pacman -Si "+repo+"/e2e-anchor")
-		if !regexp.MustCompile(`Version\s*:\s*1\.0\.0-1`).MatchString(out) {
-			t.Fatalf("the index after deleting 1.1.0-1 does not offer 1.0.0-1:\n%s", out)
-		}
+			// A signature goes only with its package; deleting the newest version gives its entry
+			// back to the older one.
+			if st, _ := deleteFiles(t, s, repo, "path", pool+".sig", s.Admin()); st != http.StatusBadRequest {
+				t.Fatalf("delete the signature of a package alone: status %d, want 400", st)
+			}
+			mustDelete(t, s, repo, "path", "pool/e2e-anchor/e2e-anchor-1.1.0-1-x86_64.pkg.tar.zst", s.Admin(), 2)
+			s.WaitDebianIndexed(t, repo)
+			out = p.MustExec(t, "pacman after a delete", "pacman -Sy >/dev/null && pacman -Si "+repo+"/e2e-anchor")
+			if !regexp.MustCompile(`Version\s*:\s*1\.0\.0-1`).MatchString(out) {
+				t.Fatalf("the index after deleting 1.1.0-1 does not offer 1.0.0-1:\n%s", out)
+			}
 
-		// A rename: pacman.conf keeps the old section name and URL, the old name is a redirect.
-		renamed := RandName("arch-renamed")
-		s.MustAPI(t, http.MethodPost, "/api/repos/"+repo+"/rename", map[string]any{"name": renamed}, s.Admin(), nil)
-		out = p.MustExec(t, "pacman through the old name", "pacman -Syy >/dev/null && pacman -Si "+repo+"/e2e-data")
-		archWant(t, "pacman through the old name", out, "e2e-data")
-		if st, _ := debGet(t, s, opts.S3, "/arch/"+renamed+"/x86_64/"+renamed+".db", rauth); st != http.StatusOK {
-			t.Fatalf("GET the index by the new name: status %d, want 200", st)
-		}
+			// A rename: pacman.conf keeps the old section name and URL, the old name is a redirect.
+			renamed := RandName("arch-renamed")
+			s.MustAPI(t, http.MethodPost, "/api/repos/"+repo+"/rename", map[string]any{"name": renamed}, s.Admin(), nil)
+			out = p.MustExec(t, "pacman through the old name", "pacman -Syy >/dev/null && pacman -Si "+repo+"/e2e-data")
+			archWant(t, "pacman through the old name", out, "e2e-data")
+			if st, _ := debGet(t, s, s.S3, "/arch/"+renamed+"/x86_64/"+renamed+".db", rauth); st != http.StatusOK {
+				t.Fatalf("GET the index by the new name: status %d, want 200", st)
+			}
+		})
 	})
 }
 
@@ -204,7 +208,7 @@ func TestArchRules(t *testing.T) {
 				fmt.Fprintf(&script, "echo \"%s %s $(vercmp '%s' '%s')\"\n", order[i], order[j], order[i], order[j])
 			}
 		}
-		out := StartPacman(t).MustExec(t, "vercmp", script.String())
+		out := SharedPacman(t).MustExec(t, "vercmp", script.String())
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 			f := strings.Fields(line)
 			if n, err := strconv.Atoi(f[len(f)-1]); err != nil || n < 0 {
@@ -265,26 +269,29 @@ func TestArchSigning(t *testing.T) {
 		s.WaitDebianIndexed(t, repo)
 		oldKey := s.ArchKey(t, repo, nil)
 
-		p := StartPacman(t)
-		p.AddRepo(t, repo, archServer(s, "", ""))
-		p.Trust(t, oldKey)
-		p.MustExec(t, "pacman install with the key trusted", "pacman -Sy --noconfirm e2e-anchor && e2e-anchor")
+		p := SharedPacman(t)
+		p.WithLock(t, func() {
+			p.Reset(t)
+			p.AddRepo(t, repo, archServer(s, "", ""))
+			p.Trust(t, oldKey)
+			p.MustExec(t, "pacman install with the key trusted", "pacman -Sy --noconfirm e2e-anchor && e2e-anchor")
 
-		rsa := rsaSigningKey(t)
-		name := RandName("rsa")
-		s.MustAPI(t, http.MethodPost, "/api/signing-keys", map[string]any{"name": name, "armored": rsa}, s.Admin(), nil)
-		s.MustAPI(t, http.MethodPatch, "/api/repos/"+repo, map[string]any{"fields": map[string]any{"signing_key": name}}, s.Admin(), nil)
-		s.WaitDebianIndexed(t, repo)
-		newKey := s.ArchKey(t, repo, nil)
-		if archFingerprint(t, newKey) == archFingerprint(t, oldKey) {
-			t.Fatal("key.asc did not change with the repo's key")
-		}
-		// The client drops the old key and trusts the new one; the cache goes too, so pacman
-		// downloads the package again and checks it against the signature of the new index.
-		p.MustExec(t, "drop the old key", "pacman-key --delete "+archFingerprint(t, oldKey)+" && rm -rf /var/cache/pacman/pkg/*")
-		p.Trust(t, newKey)
-		out := p.MustExec(t, "pacman install after the key change", "pacman -Syy --noconfirm >/dev/null && pacman -S --noconfirm e2e-anchor && e2e-anchor")
-		archWant(t, "pacman install after the key change", out, "anchor 1.0.0\n")
+			rsa := rsaSigningKey(t)
+			name := RandName("rsa")
+			s.MustAPI(t, http.MethodPost, "/api/signing-keys", map[string]any{"name": name, "armored": rsa}, s.Admin(), nil)
+			s.MustAPI(t, http.MethodPatch, "/api/repos/"+repo, map[string]any{"fields": map[string]any{"signing_key": name}}, s.Admin(), nil)
+			s.WaitDebianIndexed(t, repo)
+			newKey := s.ArchKey(t, repo, nil)
+			if archFingerprint(t, newKey) == archFingerprint(t, oldKey) {
+				t.Fatal("key.asc did not change with the repo's key")
+			}
+			// The client drops the old key and trusts the new one; the cache goes too, so pacman
+			// downloads the package again and checks it against the signature of the new index.
+			p.MustExec(t, "drop the old key", "pacman-key --delete "+archFingerprint(t, oldKey)+" && rm -rf /var/cache/pacman/pkg/*")
+			p.Trust(t, newKey)
+			out := p.MustExec(t, "pacman install after the key change", "pacman -Syy --noconfirm >/dev/null && pacman -S --noconfirm e2e-anchor && e2e-anchor")
+			archWant(t, "pacman install after the key change", out, "anchor 1.0.0\n")
+		})
 	})
 }
 
@@ -315,7 +322,10 @@ var archImage = floatingAmd64Image("docker.io/library/archlinux:latest")
 
 // Pacman is a running Arch Linux container with an initialized keyring and a pacman.conf that
 // lists no repository, on TestNetwork. Each test adds its repositories.
-type Pacman struct{ c testcontainers.Container }
+type Pacman struct {
+	c  testcontainers.Container
+	mu sync.Mutex
+}
 
 // pacmanConf is the pacman.conf the container starts with: pacman's default levels, no
 // repository (the official ones need the internet).
@@ -325,23 +335,71 @@ SigLevel = Required DatabaseOptional
 LocalFileSigLevel = Optional
 `
 
-// StartPacman starts the Arch Linux container and initializes its keyring.
-func StartPacman(t testing.TB) *Pacman {
+var sharedPacmanState struct {
+	once sync.Once
+	p    *Pacman
+	err  error
+}
+
+// SharedPacman returns a run-wide Arch Linux container with an initialized keyring, shared across
+// the Arch tests so pacman-key --init runs once. Callers that modify pacman.conf, the keyring or
+// installed packages serialize with WithLock and Reset; stateless commands like vercmp need no lock.
+func SharedPacman(t testing.TB) *Pacman {
 	t.Helper()
-	c, err := runLimited(context.Background(), archImage,
-		e2eContainer,
-		testcontainers.WithEntrypoint("sleep", "infinity"),
-		runAmd64,
-		network.WithNetwork(nil, TestNetwork),
-		testcontainers.WithWaitStrategyAndDeadline(2*time.Minute, wait.ForExec([]string{"true"})),
-	)
-	registerCleanup(t, c, "pacman")
-	if err != nil {
-		t.Fatalf("start the Arch Linux container: %v", err)
+	sharedPacmanState.once.Do(func() {
+		c, err := runLimited(context.Background(), archImage,
+			e2eContainer,
+			testcontainers.WithEntrypoint("sleep", "infinity"),
+			runAmd64,
+			network.WithNetwork(nil, TestNetwork),
+			testcontainers.WithWaitStrategyAndDeadline(2*time.Minute, wait.ForExec([]string{"true"})),
+		)
+		if err != nil {
+			if c != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				_ = c.Terminate(ctx, testcontainers.StopTimeout(0))
+				cancel()
+			}
+			sharedPacmanState.err = fmt.Errorf("start the Arch Linux container: %w", err)
+			return
+		}
+		p := &Pacman{c: c}
+		onRunEnd(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			_ = c.Terminate(ctx, testcontainers.StopTimeout(0))
+			cancel()
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		code, rd, err := c.Exec(ctx, []string{"bash", "-c", "exec 2>&1; pacman-key --init >/dev/null 2>&1 && cat > /etc/pacman.conf <<'EOF'\n" + pacmanConf + "EOF\n"}, tcexec.Multiplexed())
+		if err != nil || code != 0 {
+			out, _ := io.ReadAll(rd)
+			sharedPacmanState.err = fmt.Errorf("init the pacman keyring (exit %d, err %v):\n%s", code, err, out)
+			return
+		}
+		sharedPacmanState.p = p
+	})
+	if sharedPacmanState.err != nil {
+		t.Fatal(sharedPacmanState.err)
 	}
-	p := &Pacman{c: c}
-	p.MustExec(t, "init the pacman keyring", "pacman-key --init >/dev/null 2>&1 && cat > /etc/pacman.conf <<'EOF'\n"+pacmanConf+"EOF\n")
-	return p
+	return sharedPacmanState.p
+}
+
+// WithLock runs fn while holding p's lock, releasing it even if fn calls t.Fatal.
+func (p *Pacman) WithLock(t testing.TB, fn func()) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fn()
+}
+
+// Reset restores pacman.conf, removes any test packages and clears the sync/package caches so the
+// next locked caller starts clean on the shared container.
+func (p *Pacman) Reset(t testing.TB) {
+	t.Helper()
+	p.MustExec(t, "reset pacman state", "pacman -Rns --noconfirm e2e-anchor e2e-data >/dev/null 2>&1 || true\n"+
+		"rm -rf /var/lib/pacman/sync/* /var/cache/pacman/pkg/*\n"+
+		"cat > /etc/pacman.conf <<'EOF'\n"+pacmanConf+"EOF\n")
 }
 
 // Exec runs script with bash and returns the exit code and the combined output.

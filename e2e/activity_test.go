@@ -179,10 +179,7 @@ func auditPages(t *testing.T, s *Server, q string) []timedAudit {
 	return nil
 }
 
-func TestAuditFilters(t *testing.T) {
-	t.Parallel()
-	// Its own server: it reads the whole audit log.
-	s := StartServer(t, ServerOpts{})
+func testAuditFilters(t *testing.T, s *Server) {
 	r1, r2 := RandName("one"), RandName("two")
 	s.CreateRepo(t, r1, "raw", false, nil)
 	s.CreateRepo(t, r2, "raw", false, nil)

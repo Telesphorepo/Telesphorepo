@@ -56,14 +56,13 @@ func TestZeroConfigStartup(t *testing.T) {
 	if strings.TrimSpace(string(body)) != strings.TrimSpace(keys[0].PublicKey) {
 		t.Fatalf("/debian/%s/key.asc is not the public key of \"default\"", repo)
 	}
+
+	t.Run("cli user", func(t *testing.T) { testCLIUser(t, s) })
 }
 
-// TestCLIUser drives "telesphorepo-server user add/passwd" inside the running container with the
+// testCLIUser drives "telesphorepo-server user add/passwd" inside the running container with the
 // password piped on stdin, exactly as an operator would: "<engine> exec -i <ctr> ...".
-func TestCLIUser(t *testing.T) {
-	t.Parallel()
-	// Its own server: it runs telesphorepo-server user in the server container and makes a failed sign-in.
-	s := StartServer(t, ServerOpts{})
+func testCLIUser(t *testing.T, s *Server) {
 	const bin = "/telesphorepo-server"
 
 	code, out := s.Exec(t, "s3cretpass1\n", bin, "user", "add", "bob")

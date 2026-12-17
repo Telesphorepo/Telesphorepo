@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -123,11 +124,17 @@ func TestCargo(t *testing.T) {
 		files = append(files, cargoLib("/work/base", base, "0.1.0", "", "base of "+suffix)...)
 		files = append(files, cargoLib("/work/lib", crate, "1.0.0", extra("1.0.0"), "hello 1.0.0 from "+suffix)...)
 		files = append(files, cargoLib("/work/clash", strings.ReplaceAll(crate, "_", "-"), "1.0.0", "", "clash")...)
+		// On S3, skip redundant compile verification for the second version and stop after checking
+		// the published bytes and index entry: yank/ETag/delete/upload are SQLite metadata.
+		noVerify := ""
+		if s.S3 != nil {
+			noVerify = " --no-verify"
+		}
 		script := `set -e
-cd /work/base && cargo publish --registry tr
-cd /work/lib && cargo publish --registry tr
+cd /work/base && cargo publish --registry tr` + noVerify + `
+cd /work/lib && cargo publish --registry tr` + noVerify + `
 sed -i 's/^version = "1.0.0"/version = "1.1.0"/; s/hello 1.0.0/hello 1.1.0/' Cargo.toml src/lib.rs
-cargo publish --registry tr
+cargo publish --registry tr --no-verify
 # The crate file that the test compares: cargo package writes the same bytes to target/package.
 cargo package --registry tr --no-verify
 if cargo publish --registry tr --no-verify 2>/tmp/again.txt; then echo "REPUBLISH ACCEPTED"; exit 1; fi
@@ -152,6 +159,12 @@ cat /tmp/clash.txt
 		lines := cargoIndexLines(t, s, repo, crate, s.AdminBasic())
 		if len(lines) != 2 || lines["1.0.0"] == "" || lines["1.1.0"] == "" {
 			t.Fatalf("the index of %s lists %v, want 1.0.0 and 1.1.0", crate, lines)
+		}
+		if s.S3 != nil {
+			if got := getFollowS3(t, s, s.S3, "/cargo/"+repo+"/crates/"+crate+"/"+crate+"-1.1.0.crate"); !bytes.Equal(got, crateFile) {
+				t.Fatalf("GET published crate from S3: %d bytes, want %d identical bytes", len(got), len(crateFile))
+			}
+			return
 		}
 		e := parseCargoEntry(t, lines["1.1.0"])
 		if e.V != 2 || len(e.Features2["fast"]) != 1 {

@@ -16,8 +16,7 @@ func TestCLIPyPI(t *testing.T) {
 		dev := RandName("dev")
 		s.CreateUser(t, dev, "dev-pass-1234")
 		s.SetPerms(t, repo, dev, "repo.download", "repo.publish")
-		devices := NewDataVolume(t)
-		mounts := map[string]string{devices: "/root/.telesphorepo"}
+		mounts := map[string]string{PipVolume: "/root/.cache/pip"}
 		pipName, pipMod := pyNames()
 		fileName, fileMod := pyNames()
 		extra, whl := pyWheel(fileName, fileMod, "3.0", "file "+fileName)

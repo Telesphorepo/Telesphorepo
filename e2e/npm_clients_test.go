@@ -8,11 +8,9 @@ import (
 	"strings"
 )
 
-// The npm clients that several zones share: npm (in the Node image) and Bun.
-var (
-	nodeImage = floatingImage("docker.io/library/node:lts")
-	bunImage  = floatingImage("docker.io/oven/bun:latest")
-)
+// The npm client that several zones share: npm (in the Node image). bunImage lives in
+// dind_test.go (e2e || clients) so the import zone does not pull it.
+var nodeImage = floatingImage("docker.io/library/node:lts")
 
 // npmPackage returns the files of a package in dir whose index.js exports message.
 func npmPackage(dir, name, version, message string) []ContainerFile {

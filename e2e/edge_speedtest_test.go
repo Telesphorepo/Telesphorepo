@@ -22,13 +22,7 @@ import (
 // server on S3 with no Worker in front of it: GET /api/edge/speedtest suggests the immutable files
 // of public repos with their download paths, and POST /api/edge/speedtest writes a pass object
 // with the SHA-256 of the token it answers to the home bucket. No Cloudflare account is needed.
-func TestEdgeSpeedTest(t *testing.T) {
-	t.Parallel()
-	tg := StartSeaweedFS(t)
-	// Its own server: it runs on S3 and changes the edge settings.
-	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
-	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"edge.home_hint": "weur"}, s.Admin(), nil)
-
+func testEdgeSpeedTest(t *testing.T, s *Server, tg *S3Target) {
 	// A public repo with a release (immutable) and a private one with a larger file.
 	s.CreateRepo(t, "speed", "maven", true, nil)
 	big := strings.Repeat("x", 4096)

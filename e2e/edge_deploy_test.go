@@ -80,13 +80,7 @@ func edgeSetting(t *testing.T, s *Server, key string) (json.RawMessage, bool) {
 // the token is a secret that the settings never show, a deploy without a token or with an S3
 // endpoint that names no Cloudflare account is refused before any call, and the hash of the
 // wanted state follows a region change and a repo domain change.
-func TestEdgeDeploySettings(t *testing.T) {
-	t.Parallel()
-	tg := StartSeaweedFS(t)
-	// Its own server: it runs on S3 and changes the edge settings and repo_domains.
-	s := StartServer(t, ServerOpts{Storage: "s3", S3: tg})
-	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"edge.home_hint": "weur"}, s.Admin(), nil)
-
+func testEdgeDeploySettings(t *testing.T, s *Server, tg *S3Target) {
 	if v, secret := edgeSetting(t, s, "edge.cloudflare_token"); !secret || string(v) != `{"set":false}` {
 		t.Errorf("edge.cloudflare_token secret %v, value %s; want a secret that is not set", secret, v)
 	}

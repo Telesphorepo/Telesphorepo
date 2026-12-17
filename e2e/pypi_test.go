@@ -97,8 +97,9 @@ cd /work/p
 python -m build
 twine upload --non-interactive --repository-url "$URL" dist/*
 `},
-			Files: pySetuptoolsProject("/work/p", name, mod, "1.0.0", msg),
-			Env:   map[string]string{"URL": upload, "TWINE_USERNAME": "__token__", "TWINE_PASSWORD": PublishToken(t, s, writer, repo)},
+			Files:  pySetuptoolsProject("/work/p", name, mod, "1.0.0", msg),
+			Env:    map[string]string{"URL": upload, "TWINE_USERNAME": "__token__", "TWINE_PASSWORD": PublishToken(t, s, writer, repo)},
+			Mounts: map[string]string{PipVolume: "/root/.cache/pip"},
 		})
 		if code != 0 {
 			t.Fatalf("build and twine upload: exit %d\n%s", code, out)
@@ -127,10 +128,10 @@ twine upload --non-interactive --repository-url "$URL" dist/*
 		base, _ := url.Parse(s.URL + "/pypi/" + repo + "/simple/" + name + "/")
 		ref, _ := url.Parse(wheelURL)
 		wheelPath := base.ResolveReference(ref).Path
-		if meta := getFollowS3(t, s, opts.S3, wheelPath+".metadata"); !bytes.HasPrefix(meta, []byte("Metadata-Version:")) || sha256Hex(meta) != metaSHA {
+		if meta := getFollowS3(t, s, s.S3, wheelPath+".metadata"); !bytes.HasPrefix(meta, []byte("Metadata-Version:")) || sha256Hex(meta) != metaSHA {
 			t.Fatalf("GET %s.metadata: sha256 %s, want %s:\n%s", wheelPath, sha256Hex(meta), metaSHA, meta)
 		}
-		if whl := getFollowS3(t, s, opts.S3, wheelPath); sha256Hex(whl) != wheelSHA {
+		if whl := getFollowS3(t, s, s.S3, wheelPath); sha256Hex(whl) != wheelSHA {
 			t.Fatalf("GET %s: sha256 %s, want %s", wheelPath, sha256Hex(whl), wheelSHA)
 		}
 	})

@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -60,11 +61,9 @@ func TestCLISetup(t *testing.T) {
 			s.SetPerms(t, r, dev, "repo.download", "repo.publish")
 		}
 		host := registryHost(s)
-		home := NewDataVolume(t)
 		files := []ContainerFile{{Path: "/work/app/pom.xml", Content: "<project/>\n"}}
-		mounts := map[string]string{home: "/root"}
 
-		out := c.mustRun(t, gradleImage, "setup", setupScript, ClientOpts{Files: files, Mounts: mounts, Env: map[string]string{
+		out := c.mustRun(t, gradleImage, "setup", setupScript, ClientOpts{Files: files, Env: map[string]string{
 			"L1": s.NewSetupCode(t, dev, app).Link,
 			"L2": s.NewSetupCode(t, dev, app).Link,
 			"L3": s.NewSetupCode(t, dev, img).Link,
@@ -178,22 +177,23 @@ func TestCLILogin(t *testing.T) {
 			t.Fatalf("PUT the public file: %d %s", resp.StatusCode, body)
 		}
 		host := registryHost(s)
-		home := NewDataVolume(t)
-		mounts := map[string]string{home: "/root"}
 		files := []ContainerFile{projectFile(s, "/work/app", repo), {Path: "/work/app/hello.txt", Content: "hello from a teammate\n"},
 			projectFile(s, "/work/pub", pubRepo), {Path: "/work/pub/hello.txt", Content: "hello from the publisher\n"}}
 		env := map[string]string{"HOST": host, "SERVER": s.InternalURL, "REPO": repo, "PUBREPO": pubRepo, "ANON": anon}
 
-		run := c.start(t, curlImage, "cd /work/app && telesphorepo publish hello.txt", ClientOpts{Files: files, Mounts: mounts})
-		approveDevice(t, s, dev, run.waitOutput(t, approveCodeRe, 2*time.Minute)[1])
-		code, out := run.wait(t, 3*time.Minute)
-		out = scanned(t, "publish with the device flow", out)
-		if code != 0 {
-			t.Fatalf("publish with the device flow: exit %d:\n%s", code, out)
-		}
-		if b := getFollowS3(t, s, opts.S3, "/raw/"+repo+"/hello.txt"); string(b) != "hello from a teammate\n" {
-			t.Fatalf("GET the published file: %q", b)
-		}
+		// Run the entire login flow in one debImage container: inline device-flow publish, then
+		// add a second account through the terminal menu, then exercise both accounts and logout.
+		combined := "set -e\necho '=== first publish ==='\ncd /work/app && telesphorepo publish hello.txt\n" +
+			"echo '=== add account ==='\n" + addAccountScript + "\n" + accountsScript
+		run := c.start(t, debImage, combined, ClientOpts{Files: files, Env: env})
+		firstCode := run.waitOutput(t, approveCodeRe, 2*time.Minute)[1]
+		approveDevice(t, s, dev, firstCode)
+
+		// Wait for the second account's device code after the "=== add account ===" marker.
+		secondCodeRe := regexp.MustCompile(`(?s)=== add account ===.*Open \S+ and approve code ([A-Z]{4}-[A-Z]{4})`)
+		secondCode := run.waitOutput(t, secondCodeRe, 2*time.Minute)[1]
+		approveDevice(t, s, pub, secondCode)
+
 		type devices struct {
 			Items []struct {
 				ID    int64  `json:"id"`
@@ -210,23 +210,21 @@ func TestCLILogin(t *testing.T) {
 			}
 			return ds.Items[0].ID
 		}
-		devSess := s.LoginTOTP(t, dev)
-		devID := deviceOf(devSess, dev, "active")
-
-		// A second account of the same server, from the menu of login.
-		run = c.start(t, gradleImage, addAccountScript, ClientOpts{Files: files, Mounts: mounts, Env: env})
-		approveDevice(t, s, pub, run.waitOutput(t, approveCodeRe, 2*time.Minute)[1])
-		code, out = run.wait(t, 3*time.Minute)
-		out = scanned(t, "login as a second account", out)
+		code, out := run.wait(t, 3*time.Minute)
+		out = scanned(t, "login and two accounts", out)
 		if code != 0 {
-			t.Fatalf("login as a second account: exit %d:\n%s", code, out)
+			t.Fatalf("login and two accounts: exit %d:\n%s", code, out)
 		}
-		wantText(t, "login as a second account", out, "1) Keep "+dev, "2) Log in as another account",
+		if b := getFollowS3(t, s, s.S3, "/raw/"+repo+"/hello.txt"); string(b) != "hello from a teammate\n" {
+			t.Fatalf("GET the published file: %q", b)
+		}
+		wantText(t, "login as a second account", section(out, "add account"), "1) Keep "+dev, "2) Log in as another account",
 			"This computer is device ", "of "+s.InternalURL+", as "+pub+".")
+		devSess := s.LoginTOTP(t, dev)
 		pubSess := s.LoginTOTP(t, pub)
-		pubID := deviceOf(pubSess, pub, "active")
+		devID := deviceOf(devSess, dev, "revoked")
+		pubID := deviceOf(pubSess, pub, "revoked")
 
-		out = c.mustRun(t, gradleImage, "two accounts", accountsScript, ClientOpts{Files: files, Mounts: mounts, Env: env})
 		dir := "/root/.telesphorepo/" + s.Alias + "_8080"
 		wantText(t, "the modes of the device files", section(out, "modes"), "700 "+dir+"\n", "700 "+dir+"/accounts/"+dev+"\n",
 			"600 "+dir+"/accounts/"+dev+"/device.json", "600 "+dir+"/accounts/"+pub+"/device.json", "600 "+dir+"/active\n")
@@ -235,7 +233,7 @@ func TestCLILogin(t *testing.T) {
 			"the server accepts it",
 			"Docker credential helper for "+host+" in /root/.docker/config.json",
 			"Project file /work/app/telesphorepo.toml: repo "+repo+" on "+s.InternalURL)
-		if b := getFollowS3(t, s, opts.S3, "/raw/"+pubRepo+"/hello.txt"); string(b) != "hello from the publisher\n" {
+		if b := getFollowS3(t, s, s.S3, "/raw/"+pubRepo+"/hello.txt"); string(b) != "hello from the publisher\n" {
 			t.Fatalf("GET the file that the publisher published: %q", b)
 		}
 		got := section(out, "get")
@@ -262,8 +260,6 @@ func TestCLILogin(t *testing.T) {
 			"/raw/"+pubRepo+"/hello.txt answered 401", "Run: telesphorepo login "+s.InternalURL, "get private: failed")
 		wantNoText(t, "get without an account", anonGet, "hello.txt\n", ".part", s.Alias+"_8080")
 
-		deviceOf(devSess, dev, "revoked")
-		deviceOf(pubSess, pub, "revoked")
 		if strings.Contains(out, "trx.") {
 			t.Fatalf("status or logout printed a device proof:\n%s", out)
 		}

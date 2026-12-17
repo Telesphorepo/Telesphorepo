@@ -11,8 +11,16 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"context"
+
+	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	"github.com/testcontainers/testcontainers-go/network"
+	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 // rocky8Image is the oldest RHEL-family dnf client: dnf4 with rpm 4.14's own OpenPGP code, which
@@ -61,33 +69,36 @@ func TestRPM(t *testing.T) {
 			t.Fatalf("anonymous GET of the repodata of a private repo: status %d, want 401", st)
 		}
 
-		d := StartDnf(t, fedoraImage)
-		d.Trust(t, repo, s.RPMKey(t, repo, rauth))
-		d.AddRepo(t, repo, rpmBaseURL(s, repo), reader, readerPass)
-		out := d.MustExec(t, "dnf install", "dnf -y install e2e-anchor e2e-data && e2e-anchor && e2e-data")
-		archWant(t, "dnf install", out, "anchor 1.0.0\n", "data 1.0.0\n")
-		if opts.S3 != nil {
-			return // the rest is the repodata, not the store
-		}
+		d := SharedFedora(t)
+		d.WithLock(t, func() {
+			d.Reset(t)
+			d.Trust(t, repo, s.RPMKey(t, repo, rauth))
+			d.AddRepo(t, repo, rpmBaseURL(s, repo), reader, readerPass)
+			out := d.MustExec(t, "dnf install", "dnf -y install e2e-anchor e2e-data && e2e-anchor && e2e-data")
+			archWant(t, "dnf install", out, "anchor 1.0.0\n", "data 1.0.0\n")
+			if s.S3 != nil {
+				return // the rest is the repodata, not the store
+			}
 
-		// A newer version: dnf upgrade --refresh takes it; the filelists find its file; dnf
-		// downgrade goes back, since the repodata lists every version.
-		rpmMustUpload(t, s, repo, pkgs.anchor11, wauth(), "e2e-anchor", "1.1.0-1", "x86_64")
-		s.WaitDebianIndexed(t, repo)
-		out = d.MustExec(t, "dnf upgrade", "dnf -y upgrade --refresh && e2e-anchor")
-		archWant(t, "dnf upgrade", out, "anchor 1.1.0\n")
-		out = d.MustExec(t, "dnf provides", "dnf -q provides /usr/bin/e2e-anchor")
-		archWant(t, "dnf provides", out, "e2e-anchor-1.1.0-1")
-		out = d.MustExec(t, "dnf downgrade", "dnf -y downgrade e2e-anchor && e2e-anchor")
-		archWant(t, "dnf downgrade", out, "anchor 1.0.0\n")
+			// A newer version: dnf upgrade --refresh takes it; the filelists find its file; dnf
+			// downgrade goes back, since the repodata lists every version.
+			rpmMustUpload(t, s, repo, pkgs.anchor11, wauth(), "e2e-anchor", "1.1.0-1", "x86_64")
+			s.WaitDebianIndexed(t, repo)
+			out = d.MustExec(t, "dnf upgrade", "dnf -y upgrade --refresh && e2e-anchor")
+			archWant(t, "dnf upgrade", out, "anchor 1.1.0\n")
+			out = d.MustExec(t, "dnf provides", "dnf -q provides /usr/bin/e2e-anchor")
+			archWant(t, "dnf provides", out, "e2e-anchor-1.1.0-1")
+			out = d.MustExec(t, "dnf downgrade", "dnf -y downgrade e2e-anchor && e2e-anchor")
+			archWant(t, "dnf downgrade", out, "anchor 1.0.0\n")
 
-		// A delete of the newest version: the primary metadata no longer lists it.
-		mustDelete(t, s, repo, "path", "Packages/e2e-anchor/e2e-anchor-1.1.0-1.x86_64.rpm", s.Admin(), 1)
-		s.WaitDebianIndexed(t, repo)
-		primary := rpmPrimary(t, s, repo, rauth)
-		if !strings.Contains(primary, `ver="1.0.0"`) || strings.Contains(primary, `ver="1.1.0"`) {
-			t.Fatalf("the primary metadata after deleting 1.1.0-1 lists:\n%s", primary)
-		}
+			// A delete of the newest version: the primary metadata no longer lists it.
+			mustDelete(t, s, repo, "path", "Packages/e2e-anchor/e2e-anchor-1.1.0-1.x86_64.rpm", s.Admin(), 1)
+			s.WaitDebianIndexed(t, repo)
+			primary := rpmPrimary(t, s, repo, rauth)
+			if !strings.Contains(primary, `ver="1.0.0"`) || strings.Contains(primary, `ver="1.1.0"`) {
+				t.Fatalf("the primary metadata after deleting 1.1.0-1 lists:\n%s", primary)
+			}
+		})
 	})
 }
 
@@ -101,10 +112,13 @@ func TestRPMRules(t *testing.T) {
 		repo := RandName("rpm")
 		s.CreateRepo(t, repo, "rpm", true, nil)
 		s.WaitDebianIndexed(t, repo)
-		d := StartDnf(t, fedoraImage)
-		d.Trust(t, repo, s.RPMKey(t, repo, nil))
-		d.AddRepo(t, repo, rpmBaseURL(s, repo), "", "")
-		d.MustExec(t, "dnf makecache of a repo without packages", "dnf makecache")
+		d := SharedFedora(t)
+		d.WithLock(t, func() {
+			d.Reset(t)
+			d.Trust(t, repo, s.RPMKey(t, repo, nil))
+			d.AddRepo(t, repo, rpmBaseURL(s, repo), "", "")
+			d.MustExec(t, "dnf makecache of a repo without packages", "dnf makecache")
+		})
 		// A deleted repomd.xml comes back: dnf fails every command on a repo it cannot load.
 		mustDelete(t, s, repo, "path", "repodata/repomd.xml", s.Admin(), 1)
 		s.WaitDebianIndexed(t, repo)
@@ -164,7 +178,7 @@ func TestRPMRules(t *testing.T) {
 				fmt.Fprintf(&lua, "print(%q, %q, rpm.vercmp(%q, %q))\n", order[i], order[j], evr0(order[i]), evr0(order[j]))
 			}
 		}
-		out := d.MustExec(t, "rpm.vercmp", "cat > /tmp/v.lua <<'EOF'\n"+lua.String()+"EOF\nrpm --eval \"%{lua: dofile('/tmp/v.lua')}\"")
+		out := d.MustExec(t, "rpm.vercmp", "cat > /tmp/v-"+repo+".lua <<'EOF'\n"+lua.String()+"EOF\nrpm --eval \"%{lua: dofile('/tmp/v-"+repo+".lua')}\"")
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 			f := strings.Fields(line)
 			if n, err := strconv.Atoi(f[len(f)-1]); err != nil || n < 0 {
@@ -243,39 +257,93 @@ func TestRPMSigning(t *testing.T) {
 		oldKey := s.RPMKey(t, repo, nil)
 		updated := rpmUpdatedAt(t, s, repo, before.Filename)
 
-		d := StartDnf(t, fedoraImage)
-		d.Trust(t, repo, oldKey)
-		d.AddRepo(t, repo, rpmBaseURL(s, repo), "", "")
-		d.MustExec(t, "dnf install with the key trusted", "dnf -y install e2e-anchor && e2e-anchor")
+		d := SharedFedora(t)
+		var newKey string
+		d.WithLock(t, func() {
+			d.Reset(t)
+			d.Trust(t, repo, oldKey)
+			d.AddRepo(t, repo, rpmBaseURL(s, repo), "", "")
+			d.MustExec(t, "dnf install with the key trusted", "dnf -y install e2e-anchor && e2e-anchor")
 
-		rsa := rsaSigningKey(t)
-		name := RandName("rsa")
-		s.MustAPI(t, http.MethodPost, "/api/signing-keys", map[string]any{"name": name, "armored": rsa}, s.Admin(), nil)
-		s.MustAPI(t, http.MethodPatch, "/api/repos/"+repo, map[string]any{"fields": map[string]any{"signing_key": name}}, s.Admin(), nil)
-		s.WaitDebianIndexed(t, repo)
-		newKey := s.RPMKey(t, repo, nil)
-		if archFingerprint(t, newKey) == archFingerprint(t, oldKey) {
-			t.Fatal("key.asc did not change with the repo's key")
-		}
-		if st, b := debGet(t, s, opts.S3, "/rpm/"+repo+"/"+before.Filename, nil); st != http.StatusOK || archSum(b) == before.SHA256 {
-			t.Fatalf("GET the package after the key change: status %d, the same file as before: %v", st, archSum(b) == before.SHA256)
-		}
-		if got := rpmUpdatedAt(t, s, repo, before.Filename); !got.Equal(updated) {
-			t.Fatalf("the package signed again shows the time %s, want its upload's %s", got, updated)
-		}
-		if code, out := d.Exec(t, "dnf -y reinstall --refresh e2e-anchor"); code == 0 {
-			t.Fatalf("dnf took repodata signed with a key it does not trust:\n%s", out)
-		}
-		d.Trust(t, repo, newKey)
-		out := d.MustExec(t, "dnf reinstall once the new key is trusted", "dnf -y reinstall --refresh e2e-anchor && e2e-anchor")
-		archWant(t, "dnf reinstall once the new key is trusted", out, "anchor 1.0.0\n")
+			rsa := rsaSigningKey(t)
+			name := RandName("rsa")
+			s.MustAPI(t, http.MethodPost, "/api/signing-keys", map[string]any{"name": name, "armored": rsa}, s.Admin(), nil)
+			s.MustAPI(t, http.MethodPatch, "/api/repos/"+repo, map[string]any{"fields": map[string]any{"signing_key": name}}, s.Admin(), nil)
+			s.WaitDebianIndexed(t, repo)
+			newKey = s.RPMKey(t, repo, nil)
+			if archFingerprint(t, newKey) == archFingerprint(t, oldKey) {
+				t.Fatal("key.asc did not change with the repo's key")
+			}
+			if st, b := debGet(t, s, s.S3, "/rpm/"+repo+"/"+before.Filename, nil); st != http.StatusOK || archSum(b) == before.SHA256 {
+				t.Fatalf("GET the package after the key change: status %d, the same file as before: %v", st, archSum(b) == before.SHA256)
+			}
+			if got := rpmUpdatedAt(t, s, repo, before.Filename); !got.Equal(updated) {
+				t.Fatalf("the package signed again shows the time %s, want its upload's %s", got, updated)
+			}
+			if code, out := d.Exec(t, "dnf -y reinstall --refresh e2e-anchor"); code == 0 {
+				t.Fatalf("dnf took repodata signed with a key it does not trust:\n%s", out)
+			}
+			d.Trust(t, repo, newKey)
+			out := d.MustExec(t, "dnf reinstall once the new key is trusted", "dnf -y reinstall --refresh e2e-anchor && e2e-anchor")
+			archWant(t, "dnf reinstall once the new key is trusted", out, "anchor 1.0.0\n")
+		})
 		rocky8 := StartDnf(t, rocky8Image)
 		rocky8.Trust(t, repo, newKey)
 		rocky8.AddRepo(t, repo, rpmBaseURL(s, repo), "", "")
-		out = rocky8.MustExec(t, "dnf install on Rocky 8", "dnf -y install e2e-anchor && e2e-anchor")
+		out := rocky8.MustExec(t, "dnf install on Rocky 8", "dnf -y install e2e-anchor && e2e-anchor")
 		archWant(t, "dnf install on Rocky 8", out, "anchor 1.0.0\n")
 	})
 }
 
 // The dnf client: Fedora (dnf5, rpm with Sequoia).
 var fedoraImage = floatingAmd64Image("registry.fedoraproject.org/fedora:latest")
+
+var sharedFedoraState struct {
+	once sync.Once
+	d    *Dnf
+	err  error
+}
+
+// SharedFedora returns a run-wide Fedora container shared across the RPM tests so only one amd64
+// Fedora container boots per run. Callers that modify repos, keys or installed packages serialize
+// with WithLock and Reset.
+func SharedFedora(t testing.TB) *Dnf {
+	t.Helper()
+	sharedFedoraState.once.Do(func() {
+		c, err := runLimited(context.Background(), fedoraImage,
+			e2eContainer,
+			runAmd64,
+			testcontainers.WithEntrypoint("sleep", "infinity"),
+			network.WithNetwork(nil, TestNetwork),
+			testcontainers.WithWaitStrategyAndDeadline(2*time.Minute, wait.ForExec([]string{"true"})),
+		)
+		if err != nil {
+			if c != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				_ = c.Terminate(ctx, testcontainers.StopTimeout(0))
+				cancel()
+			}
+			sharedFedoraState.err = fmt.Errorf("start shared fedora container: %w", err)
+			return
+		}
+		d := &Dnf{c: c}
+		onRunEnd(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			_ = c.Terminate(ctx, testcontainers.StopTimeout(0))
+			cancel()
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		code, rd, err := c.Exec(ctx, []string{"bash", "-c", "exec 2>&1; rm -f /etc/yum.repos.d/*.repo && echo assumeyes=True >> /etc/dnf/dnf.conf"}, tcexec.Multiplexed())
+		if err != nil || code != 0 {
+			out, _ := io.ReadAll(rd)
+			sharedFedoraState.err = fmt.Errorf("prepare shared fedora container (exit %d, err %v):\n%s", code, err, out)
+			return
+		}
+		sharedFedoraState.d = d
+	})
+	if sharedFedoraState.err != nil {
+		t.Fatal(sharedFedoraState.err)
+	}
+	return sharedFedoraState.d
+}

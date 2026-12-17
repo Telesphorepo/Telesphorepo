@@ -415,46 +415,34 @@ func buildE2EImage(ctx context.Context, eng containerengine.Engine) error {
 	return nil
 }
 
-// The calibration batch: calibrationRounds rounds of calibrationServers servers of the run's
-// image, started at once, each until it answers /healthz and a sign-in, then removed. That is the
-// work every e2e test starts with, on the engine the tests use. Then calibrationAmd64Runs runs at
-// once of an amd64 image, which an engine of another architecture emulates, as it does the
-// RHEL-family clients of the tests. The image is a pinned Fedora release: Fedora builds for the
-// x86-64 baseline, so an emulator runs it, where EL10 images need x86-64-v3 and exit at once
-// under the emulation of an Apple silicon Mac. A newer release runs the same rpm queries in about
-// the same time (Rocky 9 0.39 s, Fedora 45 0.46 s a run on an M-series Mac), so moving the pin
-// leaves e2erun.ReferenceCalibration as it is.
-//
-// A zone does on one computer the work that CI spreads over ciRunners machines, so its
-// calibration runs that many batches at once: the budget then compares this computer with that
-// many CI runners, each running one batch (e2erun.ReferenceCalibration).
+// The calibration batch: calibrationServers servers of the run's image, started at once, each
+// until it answers /healthz and a sign-in, then removed; followed by calibrationAmd64Runs runs at
+// once of a pinned Fedora amd64 image (which an ARM engine emulates, as it does the RHEL-family
+// clients of the tests). Keeping the batch small (4 servers, 2 amd64 runs) measures container
+// startup and emulation speed accurately without overloading Docker Desktop or Podman before the
+// tests even start.
 const (
-	calibrationServers   = 6
-	calibrationRounds    = 2
-	calibrationAmd64Runs = 4
+	calibrationServers   = 4
+	calibrationAmd64Runs = 2
 	calibrationAmd64     = "registry.fedoraproject.org/fedora:45"
 )
 
-// ciRunners is the number of CI machines that run each zone (the core zone's shards in
-// .github/workflows/ci.yml); a run of one shard is one machine's work.
-var ciRunners = map[string]int{"core": 4, "import": 1, "clients": 1}
-
-// calibrate times batches calibration batches at once on this computer.
-func calibrate(ctx context.Context, eng containerengine.Engine, image string, batches int) (time.Duration, error) {
-	if out, err := exec.CommandContext(ctx, eng.CLI, "pull", "-q", "--platform", "linux/amd64", calibrationAmd64).CombinedOutput(); err != nil {
-		return 0, fmt.Errorf("pull %s: %w\n%s", calibrationAmd64, err, out)
+// calibrate times one calibration batch on this computer.
+func calibrate(ctx context.Context, eng containerengine.Engine, image string) (time.Duration, error) {
+	if exec.CommandContext(ctx, eng.CLI, "image", "inspect", calibrationAmd64).Run() != nil {
+		if out, err := exec.CommandContext(ctx, eng.CLI, "pull", "-q", "--platform", "linux/amd64", calibrationAmd64).CombinedOutput(); err != nil {
+			return 0, fmt.Errorf("pull %s: %w\n%s", calibrationAmd64, err, out)
+		}
 	}
 	start := time.Now()
-	err := together(batches, func() error { return calibrationBatch(ctx, eng, image) })
+	err := calibrationBatch(ctx, eng, image)
 	return time.Since(start), err
 }
 
 // calibrationBatch runs one calibration batch.
 func calibrationBatch(ctx context.Context, eng containerengine.Engine, image string) error {
-	for range calibrationRounds {
-		if err := together(calibrationServers, func() error { return calibrationServer(ctx, eng, image) }); err != nil {
-			return err
-		}
+	if err := together(calibrationServers, func() error { return calibrationServer(ctx, eng, image) }); err != nil {
+		return err
 	}
 	return together(calibrationAmd64Runs, func() error {
 		if _, err := engineCLI(ctx, eng, "run", "--rm", "--label", "telesphorepo.e2e=1", "--platform", "linux/amd64",

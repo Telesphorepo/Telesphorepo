@@ -292,7 +292,7 @@ func dgAssetPaths(t *testing.T, s *Server, repo string, limit int, auth Auth) ma
 func TestDockerGroupFiles(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		rm := telesphorepoRemote(t)
+		rm := sharedTelesphorepoRemote(t)
 		s := ServerFor(t, opts)
 		arch := hostArch()
 		const image = "app"
@@ -309,17 +309,19 @@ func TestDockerGroupFiles(t *testing.T) {
 
 		// Each push gets its own second, so the tags have distinct times.
 		imgs := map[string]ociImageBlobs{}
-		push := func(repo, tag string, img ociImageBlobs) {
+		push := func(repo, tag string, img ociImageBlobs, wait bool) {
 			t.Helper()
 			clients[repo].pushImage(t, repo+"/"+image, tag, img)
 			imgs[repo+":"+tag] = img
-			time.Sleep(1100 * time.Millisecond)
+			if wait {
+				time.Sleep(1100 * time.Millisecond)
+			}
 		}
 		aLayer := rawRandom(t, 4096)
-		push(a, "a1", tarImage(t, arch, aLayer))
-		push(b, "b1", tarImage(t, arch, aLayer, rawRandom(t, 2048))) // the layer path of a1 in B too
-		push(a, "shared", tarImage(t, arch, rawRandom(t, 4096)))
-		push(b, "shared", tarImage(t, arch, rawRandom(t, 4096))) // newer in B, another manifest
+		push(a, "a1", tarImage(t, arch, aLayer), true)
+		push(b, "b1", tarImage(t, arch, aLayer, rawRandom(t, 2048)), true) // the layer path of a1 in B too
+		push(a, "shared", tarImage(t, arch, rawRandom(t, 4096)), true)
+		push(b, "shared", tarImage(t, arch, rawRandom(t, 4096)), true) // newer in B, another manifest
 
 		// The proxy caches ptag by a pull: the manifest by tag, then its blobs.
 		pimg := tarImage(t, arch, rawRandom(t, 4096))
@@ -366,8 +368,8 @@ func TestDockerGroupFiles(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 		time.Sleep(1100 * time.Millisecond)
-		push(a, "a2", tarImage(t, arch, rawRandom(t, 4096)))
-		push(b, "b2", tarImage(t, arch, rawRandom(t, 4096)))
+		push(a, "a2", tarImage(t, arch, rawRandom(t, 4096)), true)
+		push(b, "b2", tarImage(t, arch, rawRandom(t, 4096)), false)
 
 		members := []string{a, b, p}
 		s.CreateGroup(t, g, "docker", false, members)

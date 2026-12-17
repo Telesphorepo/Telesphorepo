@@ -155,8 +155,7 @@ func TestServerPermissions(t *testing.T) {
 // every repository of it.
 func TestPipelinesPermission(t *testing.T) {
 	t.Parallel()
-	// Its own server: it counts every pipeline of the server.
-	s := StartServer(t, ServerOpts{})
+	s := SharedServer(t)
 	mine, other, also := RandName("mine"), RandName("other"), RandName("also")
 	s.CreateRepo(t, mine, "raw", false, nil)
 	s.CreateRepo(t, other, "raw", false, nil)
@@ -218,8 +217,14 @@ func TestPipelinesPermission(t *testing.T) {
 		t.Fatalf("GET /api/publish/trusts: ids %v, want %d and %d, not %d", ids, own, inScope.ID, outside.ID)
 	}
 	s.MustAPI(t, http.MethodGet, "/api/publish/trusts?limit=200", nil, s.Admin(), &list)
-	if len(list.Items) != 3 {
-		t.Fatalf("GET /api/publish/trusts as the admin: %d pipelines, want 3", len(list.Items))
+	var adminIDs []int64
+	for _, it := range list.Items {
+		adminIDs = append(adminIDs, it.ID)
+	}
+	for _, want := range []int64{own, inScope.ID, outside.ID} {
+		if !slices.Contains(adminIDs, want) {
+			t.Fatalf("GET /api/publish/trusts as the admin: ids %v missing %d", adminIDs, want)
+		}
 	}
 	// ?q= keeps the names that hold it, in any case, in the caller's scope only.
 	for _, c := range []struct {

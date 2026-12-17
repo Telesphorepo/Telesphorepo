@@ -25,15 +25,36 @@ import (
 )
 
 // countKeys returns how many stored keys end in key (an S3 key carries the target's prefix).
-func countKeys(t *testing.T, opts ServerOpts, key string) int {
+func countKeys(t *testing.T, s *Server, vol, key string) int {
 	t.Helper()
 	n := 0
-	for _, k := range storedKeys(t, opts) {
+	for _, k := range storedKeys(t, s, vol) {
 		if strings.HasSuffix(k, key) {
 			n++
 		}
 	}
 	return n
+}
+
+// waitBlobsGone waits until none of keys remain in the store (single-container poll on fs).
+func waitBlobsGone(t *testing.T, s *Server, vol string, keys []string, timeout time.Duration) {
+	t.Helper()
+	if s.S3 == nil {
+		FSBlobsWaitGone(t, vol, keys, timeout)
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		stored := storedKeys(t, s, vol)
+		left := slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !slices.Contains(stored, k) })
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s after delete, the store still holds %v", timeout, left)
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // wantContentType checks the content type of the request path p: HEAD answers it itself, and a
@@ -79,84 +100,90 @@ func wantContentType(t *testing.T, s *Server, p, want string, auth Auth) bool {
 func TestBlobDedupeAndGC(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		if opts.S3 == nil {
-			opts.DataVolume = NewDataVolume(t)
+		vol := ""
+		if opts.Storage != "s3" {
+			vol = NewDataVolume(t)
+			opts.DataVolume = vol
 		}
 		if opts.Env == nil {
 			opts.Env = map[string]string{}
 		}
 		opts.Env["TR_BLOBS_GC_GRACE"] = "1s"
-		// Its own server: it sets TR_BLOBS_GC_GRACE and counts the objects of the store.
+		// Its own server: it sets TR_BLOBS_GC_GRACE and counts the objects of the store; shared
+		// by dedupe GC and large-upload repo GC so only one GC server pair starts per store.
 		s := StartServer(t, opts)
-		a, b, m := RandName("dedupe-a"), RandName("dedupe-b"), RandName("dedupe-m")
-		s.CreateRepo(t, a, "raw", false, nil)
-		s.CreateRepo(t, b, "raw", false, nil)
-		s.CreateRepo(t, m, "maven", false, nil)
 
-		body := rawRandom(t, 64<<10)
-		key := blobKey(sha256Hex(body))
-		files := []struct{ path, ct string }{
-			{"/raw/" + a + "/x/one.bin", "application/octet-stream"},
-			{"/raw/" + b + "/y/notes.txt", "text/plain"},
-			{"/maven/" + m + "/com/e2e/dedupe/1.0/dedupe-1.0.jar", "application/java-archive"},
-		}
-		for _, f := range files {
-			repo := strings.Split(f.path, "/")[2]
-			resp, rb := rawPut(t, s, f.path, body, s.PublishAuth(t, s.AdminUser, repo))
+		t.Run("dedupe and gc", func(t *testing.T) {
+			t.Parallel()
+			a, b, m := RandName("dedupe-a"), RandName("dedupe-b"), RandName("dedupe-m")
+			s.CreateRepo(t, a, "raw", false, nil)
+			s.CreateRepo(t, b, "raw", false, nil)
+			s.CreateRepo(t, m, "maven", false, nil)
+
+			body := rawRandom(t, 64<<10)
+			key := blobKey(sha256Hex(body))
+			files := []struct{ path, ct string }{
+				{"/raw/" + a + "/x/one.bin", "application/octet-stream"},
+				{"/raw/" + b + "/y/notes.txt", "text/plain"},
+				{"/maven/" + m + "/com/e2e/dedupe/1.0/dedupe-1.0.jar", "application/java-archive"},
+			}
+			for _, f := range files {
+				repo := strings.Split(f.path, "/")[2]
+				resp, rb := rawPut(t, s, f.path, body, s.PublishAuth(t, s.AdminUser, repo))
+				wantStatus(t, resp, rb, http.StatusCreated)
+			}
+			if n := countKeys(t, s, vol, key); n != 1 {
+				t.Fatalf("the same bytes in 3 files of 3 repos: %d objects with key %s, want 1", n, key)
+			}
+			for _, f := range files {
+				rawWantGet(t, s, s.S3, f.path, s.AdminBasic(), body)
+				wantContentType(t, s, f.path, f.ct, s.AdminBasic())
+			}
+			// The disposition of a redirect quotes a file name with a space. Other bytes, so the GC
+			// below sees only the files above.
+			spaced := "/raw/" + a + "/x/two%20words.bin"
+			sresp, sb := rawPut(t, s, spaced, rawRandom(t, 1024), s.PublishAuth(t, s.AdminUser, a))
+			wantStatus(t, sresp, sb, http.StatusCreated)
+			if !wantContentType(t, s, spaced, files[0].ct, s.AdminBasic()) && s.S3 != nil {
+				t.Fatalf("GET %s on S3 storage: no redirect, want 302 to a presigned URL", spaced)
+			}
+
+			del := func(repo, p string) {
+				t.Helper()
+				var out struct {
+					Deleted int `json:"deleted"`
+				}
+				s.MustAPI(t, http.MethodPost, "/api/repos/"+repo+"/files/delete", map[string][]string{"paths": {p}}, s.Admin(), &out)
+				if out.Deleted != 1 {
+					t.Fatalf("delete %s of %s: deleted %d, want 1", p, repo, out.Deleted)
+				}
+			}
+			// Two of three files go: the blob stays for the third, also after the grace.
+			del(a, "x/one.bin")
+			del(b, "y/notes.txt")
+			time.Sleep(2 * time.Second)
+			if n := countKeys(t, s, vol, key); n != 1 {
+				t.Fatalf("blob after 2 of 3 deletes: %d objects, want 1", n)
+			}
+			rawWantGet(t, s, s.S3, files[2].path, s.AdminBasic(), body)
+
+			// The last file goes: the GC removes the blob after the grace.
+			del(m, "com/e2e/dedupe/1.0/dedupe-1.0.jar")
+			waitBlobsGone(t, s, vol, []string{key}, 60*time.Second)
+
+			// The same bytes again: stored again and served.
+			resp, rb := rawPut(t, s, files[0].path, body, s.PublishAuth(t, s.AdminUser, a))
 			wantStatus(t, resp, rb, http.StatusCreated)
-		}
-		if n := countKeys(t, opts, key); n != 1 {
-			t.Fatalf("the same bytes in 3 files of 3 repos: %d objects with key %s, want 1", n, key)
-		}
-		for _, f := range files {
-			rawWantGet(t, s, opts.S3, f.path, s.AdminBasic(), body)
-			wantContentType(t, s, f.path, f.ct, s.AdminBasic())
-		}
-		// The disposition of a redirect quotes a file name with a space. Other bytes, so the GC
-		// below sees only the files above.
-		spaced := "/raw/" + a + "/x/two%20words.bin"
-		sresp, sb := rawPut(t, s, spaced, rawRandom(t, 1024), s.PublishAuth(t, s.AdminUser, a))
-		wantStatus(t, sresp, sb, http.StatusCreated)
-		if !wantContentType(t, s, spaced, files[0].ct, s.AdminBasic()) && opts.S3 != nil {
-			t.Fatalf("GET %s on S3 storage: no redirect, want 302 to a presigned URL", spaced)
-		}
-
-		del := func(repo, p string) {
-			t.Helper()
-			var out struct {
-				Deleted int `json:"deleted"`
+			if n := countKeys(t, s, vol, key); n != 1 {
+				t.Fatalf("blob after a new upload of the collected bytes: %d objects, want 1", n)
 			}
-			s.MustAPI(t, http.MethodPost, "/api/repos/"+repo+"/files/delete", map[string][]string{"paths": {p}}, s.Admin(), &out)
-			if out.Deleted != 1 {
-				t.Fatalf("delete %s of %s: deleted %d, want 1", p, repo, out.Deleted)
-			}
-		}
-		// Two of three files go: the blob stays for the third, also after the grace.
-		del(a, "x/one.bin")
-		del(b, "y/notes.txt")
-		time.Sleep(3 * time.Second)
-		if n := countKeys(t, opts, key); n != 1 {
-			t.Fatalf("blob after 2 of 3 deletes: %d objects, want 1", n)
-		}
-		rawWantGet(t, s, opts.S3, files[2].path, s.AdminBasic(), body)
+			rawWantGet(t, s, s.S3, files[0].path, s.AdminBasic(), body)
+		})
 
-		// The last file goes: the GC removes the blob after the grace.
-		del(m, "com/e2e/dedupe/1.0/dedupe-1.0.jar")
-		deadline := time.Now().Add(60 * time.Second)
-		for countKeys(t, opts, key) > 0 {
-			if time.Now().After(deadline) {
-				t.Fatalf("blob %s is still stored 60s after its last file was deleted", key)
-			}
-			time.Sleep(time.Second)
-		}
-
-		// The same bytes again: stored again and served.
-		resp, rb := rawPut(t, s, files[0].path, body, s.PublishAuth(t, s.AdminUser, a))
-		wantStatus(t, resp, rb, http.StatusCreated)
-		if n := countKeys(t, opts, key); n != 1 {
-			t.Fatalf("blob after a new upload of the collected bytes: %d objects, want 1", n)
-		}
-		rawWantGet(t, s, opts.S3, files[0].path, s.AdminBasic(), body)
+		t.Run("large upload and repo gc", func(t *testing.T) {
+			t.Parallel()
+			testLargeUploadAndRepoGC(t, s, vol)
+		})
 	})
 }
 
@@ -266,7 +293,7 @@ func TestUploadSessions(t *testing.T) {
 			return ps
 		}
 		renewPath := func(ps PublishSession) string { return "/api/publish/sessions/" + ps.ID + "/renew" }
-		setSetting(t, s, "publish.session_ttl", "4s")
+		setSetting(t, s, "publish.session_ttl", "2s")
 		ps := mint()
 		setSetting(t, s, "publish.session_ttl", nil)
 
@@ -291,7 +318,7 @@ func TestUploadSessions(t *testing.T) {
 		wantAPIStatus(t, "renew a closed session", st, b, http.StatusUnauthorized)
 
 		abandoned := mint()
-		setSetting(t, s, "publish.session_ttl", "2s")
+		setSetting(t, s, "publish.session_ttl", "1s")
 		var renewal struct {
 			ValidForMS int64 `json:"valid_for_ms"`
 		}
@@ -456,93 +483,74 @@ func TestUploadSessions(t *testing.T) {
 // (the hashes carry over from append to append). The S3 store holds it as a multipart upload of
 // more than one part, and both stores serve it back byte for byte. After a delete of the repo, the blob GC (TR_BLOBS_GC_GRACE=1s)
 // removes the object of every file of the repo.
-func TestLargeUploadAndRepoGC(t *testing.T) {
-	t.Parallel()
-	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		if opts.S3 == nil {
-			opts.DataVolume = NewDataVolume(t)
-		}
-		opts.Env = map[string]string{"TR_BLOBS_GC_GRACE": "1s"}
-		// Its own server: it sets TR_BLOBS_GC_GRACE and lists the objects of the store.
-		s := StartServer(t, opts)
-		repo := RandName("large")
-		s.CreateRepo(t, repo, "raw", false, nil)
-		auth := s.PublishAuth(t, s.AdminUser, repo)
-		base := "/api/repos/" + repo + "/uploads"
+func testLargeUploadAndRepoGC(t *testing.T, s *Server, vol string) {
+	repo := RandName("large")
+	s.CreateRepo(t, repo, "raw", false, nil)
+	auth := s.PublishAuth(t, s.AdminUser, repo)
+	base := "/api/repos/" + repo + "/uploads"
 
-		body := rawRandom(t, 80<<20)
-		st, b := uploadSession(t, s, http.MethodPost, base, nil, auth, nil)
-		var up struct {
-			ID string `json:"id"`
+	body := rawRandom(t, 80<<20)
+	st, b := uploadSession(t, s, http.MethodPost, base, nil, auth, nil)
+	var up struct {
+		ID string `json:"id"`
+	}
+	if st != http.StatusCreated || json.Unmarshal(b, &up) != nil || up.ID == "" {
+		t.Fatalf("start an upload: status %d: %s", st, b)
+	}
+	const chunk = 30 << 20
+	for from := 0; from < len(body); from += chunk {
+		to := min(from+chunk, len(body))
+		st, b := uploadSession(t, s, http.MethodPatch, base+"/"+up.ID, body[from:to], auth,
+			map[string]string{"Content-Range": fmt.Sprintf("bytes %d-%d/*", from, to-1)})
+		if st != http.StatusAccepted {
+			t.Fatalf("append bytes %d-%d: status %d, want 202: %s", from, to-1, st, b)
 		}
-		if st != http.StatusCreated || json.Unmarshal(b, &up) != nil || up.ID == "" {
-			t.Fatalf("start an upload: status %d: %s", st, b)
-		}
-		const chunk = 30 << 20
-		for from := 0; from < len(body); from += chunk {
-			to := min(from+chunk, len(body))
-			st, b := uploadSession(t, s, http.MethodPatch, base+"/"+up.ID, body[from:to], auth,
-				map[string]string{"Content-Range": fmt.Sprintf("bytes %d-%d/*", from, to-1)})
-			if st != http.StatusAccepted {
-				t.Fatalf("append bytes %d-%d: status %d, want 202: %s", from, to-1, st, b)
-			}
-		}
-		q := "?path=big/large.bin&sha256=" + sha256Hex(body) + "&size=" + strconv.Itoa(len(body))
-		if st, b := uploadSession(t, s, http.MethodPut, base+"/"+up.ID+q, nil, auth, nil); st != http.StatusCreated {
-			t.Fatalf("finish the upload: status %d, want 201: %s", st, b)
-		}
+	}
+	q := "?path=big/large.bin&sha256=" + sha256Hex(body) + "&size=" + strconv.Itoa(len(body))
+	if st, b := uploadSession(t, s, http.MethodPut, base+"/"+up.ID+q, nil, auth, nil); st != http.StatusCreated {
+		t.Fatalf("finish the upload: status %d, want 201: %s", st, b)
+	}
 
-		path := "/raw/" + repo + "/big/large.bin"
-		resp, _ := s.Do(t, s.NewRequest(t, http.MethodHead, path, nil), s.AdminBasic())
-		m5, s1 := md5.Sum(body), sha1.Sum(body)
-		for h, want := range map[string]string{
-			"X-Checksum-MD5": hex.EncodeToString(m5[:]), "X-Checksum-SHA1": hex.EncodeToString(s1[:]), "X-Checksum-SHA256": sha256Hex(body),
-		} {
-			if got := resp.Header.Get(h); got != want {
-				t.Fatalf("HEAD %s: %s %q, want %q", path, h, got, want)
-			}
+	path := "/raw/" + repo + "/big/large.bin"
+	resp, _ := s.Do(t, s.NewRequest(t, http.MethodHead, path, nil), s.AdminBasic())
+	m5, s1 := md5.Sum(body), sha1.Sum(body)
+	for h, want := range map[string]string{
+		"X-Checksum-MD5": hex.EncodeToString(m5[:]), "X-Checksum-SHA1": hex.EncodeToString(s1[:]), "X-Checksum-SHA256": sha256Hex(body),
+	} {
+		if got := resp.Header.Get(h); got != want {
+			t.Fatalf("HEAD %s: %s %q, want %q", path, h, got, want)
 		}
-		rawWantGet(t, s, opts.S3, path, s.AdminBasic(), body)
-		key := blobKey(sha256Hex(body))
-		if tg := opts.S3; tg != nil {
-			o, err := tg.Client().HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: &tg.Bucket, Key: aws.String(tg.Prefix + "/" + key)})
-			if err != nil {
-				t.Fatalf("head the object of the large file: %v", err)
-			}
-			// The ETag of a multipart upload ends in "-<number of parts>".
-			etag := strings.Trim(aws.ToString(o.ETag), `"`)
-			i := strings.LastIndex(etag, "-")
-			if parts, err := strconv.Atoi(etag[i+1:]); i < 0 || err != nil || parts <= 1 {
-				t.Fatalf("the object of an 80 MiB file has ETag %q, want the ETag of a multipart upload of more than one part", etag)
-			}
+	}
+	rawWantGet(t, s, s.S3, path, s.AdminBasic(), body)
+	key := blobKey(sha256Hex(body))
+	if tg := s.S3; tg != nil {
+		o, err := tg.Client().HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: &tg.Bucket, Key: aws.String(tg.Prefix + "/" + key)})
+		if err != nil {
+			t.Fatalf("head the object of the large file: %v", err)
 		}
+		// The ETag of a multipart upload ends in "-<number of parts>".
+		etag := strings.Trim(aws.ToString(o.ETag), `"`)
+		i := strings.LastIndex(etag, "-")
+		if parts, err := strconv.Atoi(etag[i+1:]); i < 0 || err != nil || parts <= 1 {
+			t.Fatalf("the object of an 80 MiB file has ETag %q, want the ETag of a multipart upload of more than one part", etag)
+		}
+	}
 
-		keys := []string{key}
-		for i := range 3 {
-			small := rawRandom(t, 4<<10)
-			resp, rb := rawPut(t, s, fmt.Sprintf("/raw/%s/small/%d.bin", repo, i), small, auth)
-			wantStatus(t, resp, rb, http.StatusCreated)
-			keys = append(keys, blobKey(sha256Hex(small)))
+	keys := []string{key}
+	for i := range 3 {
+		small := rawRandom(t, 4<<10)
+		resp, rb := rawPut(t, s, fmt.Sprintf("/raw/%s/small/%d.bin", repo, i), small, auth)
+		wantStatus(t, resp, rb, http.StatusCreated)
+		keys = append(keys, blobKey(sha256Hex(small)))
+	}
+	stored := storedKeys(t, s, vol)
+	for _, k := range keys {
+		if !slices.Contains(stored, k) {
+			t.Fatalf("blob %s not found in store", k)
 		}
-		for _, k := range keys {
-			if n := countKeys(t, opts, k); n != 1 {
-				t.Fatalf("blob %s: %d objects, want 1", k, n)
-			}
-		}
-		deleteRepos(t, s, repo)
-		deadline := time.Now().Add(60 * time.Second)
-		for {
-			stored := storedKeys(t, opts)
-			left := slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !slices.Contains(stored, k) })
-			if len(left) == 0 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("60s after the repo delete, the store still holds %v", left)
-			}
-			time.Sleep(time.Second)
-		}
-	})
+	}
+	deleteRepos(t, s, repo)
+	waitBlobsGone(t, s, vol, keys, 60*time.Second)
 }
 
 // TestMavenMetadataAfterDelete deletes a version folder of a Maven artifact: the server writes

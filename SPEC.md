@@ -3170,21 +3170,25 @@ run (`E2E_IMAGE` names another and skips the build). The engine comes from
 
 - **Parallel.** Every test calls `t.Parallel()`, so a zone's tests run at once (as many as the
   host has CPUs).
-- **Shared servers.** A test takes a shared server (`SharedServer`; `ServerFor` in
-  `ForEachStorage` and `OnLocalDisk`): one of a pool with the default options, one per 8 parallel
-  tests, started on first use and removed after the run. It names what it makes with `RandName`.
+- **Shared servers and client daemons.** A test takes a shared server (`SharedServer` for `fs`,
+  `SharedS3Server` for SeaweedFS S3, `ServerFor` in `ForEachStorage` and `OnLocalDisk`, and
+  `SharedRemoteServer` for a proxy upstream): each pool holds capped slots (up to 3 `fs`, 2 S3, 1
+  remote), started on first use and removed in parallel after the run. Shared long-lived client
+  containers (`SharedDind`, `SharedPacman`, `SharedFedora`) avoid repeated daemon boots and
+  keyring initialisations; DinD callers isolate credentials with `DockerConfig()`, while Pacman
+  and Fedora serialize and reset state per use (`WithLock` / `Reset`). Every test names what it
+  makes with `RandName`.
   Every request of the harness comes from the host's one address, and the failed sign-in limit of
   an address (`internal/auth/ratelimit.go`) refuses every test of the server after 10 failures or
-  with 10 password checks in flight: hence 8 tests a server. A test starts its own server
+  with 10 password checks in flight. A test starts its own server
   (`StartServer`, with a comment that says why) when it:
   - needs options of its own, a stop or a restart, a command in the container or the server log
-    as evidence (it holds every test's lines), or a second server beside a shared one, such as
-    the remote of a proxy (`SharedServer` may give one test the same server twice);
+    as evidence (it holds every test's lines);
   - changes what every test relies on: a setting (`PATCH /api/settings`), trusted proxies, the
     store, backups, the edge, Nexus, or the bootstrap admin (permissions, password, sessions,
-    devices, factors), or signs the admin in or takes its codes (three factors serve every test);
+    devices, factors), or signs the admin in or takes its codes (six factors serve every test);
   - checks a list or count of the whole server: all repos, people or admins, the audit or publish
-    log without a filter on its own repo or person, the stats, search, the Docker catalog;
+    log without a filter on its own repo or person, or the stats;
   - makes a failed attempt: a wrong or old password, an ended or forged token, session, proof,
     signature or setup code;
   - enrolls with the device flow (`EnrollDevice`, `StartEnrollment`), which allows an address 10
@@ -3194,9 +3198,10 @@ run (`E2E_IMAGE` names another and skips the build). The engine comes from
   The harness fails a test that changes a setting, the store, the edge, Nexus or the admin of a
   shared server, stops or restarts it, runs a command in it, reads its log or starts the device
   flow on it. A failing test logs the lines of its shared server since it began.
-- **Container starts.** Every container of the suite starts through `runLimited`, at most 8 at
-  once until it is ready: Docker Desktop answers its API too late while dozens start and wait
-  together, and their waits fail. Tests still run in parallel; only their starts queue.
+- **Container concurrency.** Container create/start calls queue through `startSlots` (6 at once)
+  and release the slot as soon as the container starts; `RunClientResult` workloads queue
+  separately through `clientSlots` (8 at once) while waiting for exit, so long-running client
+  containers never starve server starts or overload Docker Desktop.
 - **Stores.** A test whose subject is the store runs on `fs` and on SeaweedFS S3
   (`ForEachStorage`, at the same time): each format's byte path, presigned redirects, the blob GC
   and the CLI's uploads. A delete writes rows only, so delete tests run on `fs`. Every other test runs once, on `fs` (`OnLocalDisk`). An import
@@ -3239,24 +3244,19 @@ file (`json-file`, Podman's `k8s-file`): journald, Podman's default, drops a uni
 **The run of the e2e tests** (`internal/e2erun`, `tools/task/testrun.go`). Only `go tool task test`
 starts the e2e zones (core, import, clients); the scale and macOS zones are outside it.
 
-- **Budget.** A zone's tests, from the first to the last, finish within a budget: 4 minutes
-  (`e2erun.ReferenceBudget`) on CI's e2e runner. The setup before them (image build, pulls, Maven
-  warm-up) does not count. `TestMain` sets it as go test's own timeout, whose clock starts in
-  `m.Run`; past it, the binary panics and names the tests still running. It prints the time the
-  tests took.
-- **Zones in turn, 10 minutes in all.** The zones of a run run one after another, core first:
-  side by side on one computer they compete for its CPU and memory and finish later. A whole run
-  takes at most 10 minutes (`e2erun.MaxRun`) from its first zone on; each zone's budget is at most
-  what is left of it, and a zone with less than a minute left does not start and fails the run.
-- **Calibration.** Before each zone, the run times a fixed piece of the tests' work on its
-  engine, a batch: two rounds of six servers of the run's image started at once, each until
-  `/healthz` and a sign-in answer, then removed; then four runs at once of the amd64 Rocky Linux 9
-  image, which an engine of another architecture emulates, as it does the RHEL-family clients. A
-  zone runs as many batches at once as CI has runners for it (`ciRunners`: core 4, one shard 1),
-  because one computer does the work of all of them. The budget is
-  `ReferenceBudget × calibration / e2erun.ReferenceCalibration` (one batch on CI's runner, about
-  5 s), kept within 0.75× and 3×: much of a test's time (downloads, JVM starts) does not shrink on a
-  faster CPU. The run prints both.
+- **Budget.** Every test in the run must finish and pass within a calibrated budget: 5 minutes
+  (`e2erun.ReferenceBudget`) for all zones together (`core`, `clients`, `import`) and up to 3
+  minutes (`e2erun.ReferenceZoneBudget`) for any single zone on the reference machine. The server
+  image build and calibration do not count; once the first zone starts, the run clock runs across
+  all zones. Each zone gets at most `ZoneBudget` and at most what remains of `Budget`; `TestMain`
+  sets that as `go test`'s timeout, and `go tool task test` fails the run if total elapsed time
+  passes the calibrated run budget.
+- **Calibration.** Once per run, before the first zone, `go tool task test` times one lightweight
+  calibration batch on its engine: 4 servers of the run's image started at once until `/healthz`
+  and a sign-in answer, then 2 concurrent runs of a pinned `linux/amd64` Fedora image (which ARM
+  engines emulate, as they do RHEL-family clients). The budgets scale by
+  `calibration / e2erun.ReferenceCalibration`, clamped to 0.75×–3× so network downloads and JVM
+  startups stay bounded on faster or slower machines. The run prints the calibration and budgets.
 - **Gate.** One run at a time on the computer: `running.json` in the user cache folder
   (`telesphorepo/e2e`), created exclusively, holds the run's process, its random ticket and its
   budget; the file of a process that is gone is taken over. `ledger.json` beside it is one ledger
@@ -3289,14 +3289,16 @@ checks. `access_test.go` covers repo grants and the effective access report.
 
 **Publishing tests.** Every publish in the suite uses a publish session. `PublishToken` (at the end
 of `harness_test.go`) enrolls a device the real way (the device flow, approved; a setup code on a
-shared server; the test computes the TOTP codes) and mints a session. The harness enrolls 3 TOTP
-factors per user, so tests never wait 30 s for a new step. The CI token exchange runs with the
-real CI systems in the clients zone (`TestCLIJenkins`, `TestCLIGitHubActions`);
-`cli_server_test.go` covers the server side of the CLI in the core zone.
+shared server; the test computes the TOTP codes) and mints a session. `EnrollTOTP` begins 6 TOTP
+setups before confirming them so every factor starts with an unused next-step code and tests do
+not sleep 30 s for a new step. The CI token exchange runs with the real CI systems in the clients
+zone (`TestCLIJenkins`, `TestCLIGitHubActions`); `cli_server_test.go` covers the server side of
+the CLI in the core zone.
 
-**Clients zone.** After each run the harness (`cli_harness_test.go`) scans every file of the container
-and its volumes (but the build caches) for `trs_` or `trsu_` secrets of 40 or more characters or
-the test's CI token; a match fails the test, so the CLI never leaves a credential on disk.
+**Clients zone.** After each run the harness (`cli_harness_test.go`) scans writable container paths
+(`/root`, `/tmp`, `/work`, `/home`, `/etc`, `/var/tmp`, `/var/jenkins_home`) and non-cache volumes
+for `trs_` or `trsu_` secrets of 40 or more characters or the test's CI token; a match fails the
+test, so the CLI never leaves a credential on disk.
 `TestCLIJenkins` runs a real Jenkins (`testdata/jenkins`) on the Jenkinsfiles that
 `GET /api/repos/{name}/ci` writes. `TestCLIGitHubActions` runs only in CI's `e2e-github-actions`
 job (`E2E_GITHUB_ACTIONS` set), where a real identity token exists.

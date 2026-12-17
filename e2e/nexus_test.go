@@ -924,14 +924,6 @@ func nexusWantDates(t *testing.T, s *Server, repo, path string, a nexusAsset) {
 
 // ---------------------------------------------------------------- clients
 
-// nexusRawCurlScript downloads each RAW_PATHS entry from RAW_BASE and prints "<path> <sha256>".
-const nexusRawCurlScript = `set -e
-for p in $RAW_PATHS; do
-  echo "SUM $p $(curl -fsSL -u "$RAW_USER:$RAW_PASS" "$RAW_BASE/$p" | sha256sum | cut -d' ' -f1)"
-done
-echo "RAW DONE"
-`
-
 // nexusMavenResolve resolves group:hello:version from the target repo in a fresh Maven
 // container, runs it and requires message in the output.
 func nexusMavenResolve(t *testing.T, s *Server, repo, group, version, message string) {
@@ -957,19 +949,28 @@ func nexusMavenResolve(t *testing.T, s *Server, repo, group, version, message st
 	}
 }
 
-// nexusMavenBuild builds group:hello:version with real Maven and returns the jar and the pom.
-func nexusMavenBuild(t *testing.T, group, version, message string) (jar, pom []byte) {
+// nexusMavenBuildPair builds two versions of group:hello in one Maven container and returns
+// their jars and poms.
+func nexusMavenBuildPair(t *testing.T, group, v1, m1, v2, m2 string) (jar1, pom1, jar2, pom2 []byte) {
 	t.Helper()
+	var files []ContainerFile
+	for _, spec := range []struct{ dir, v, m string }{{"v1", v1, m1}, {"v2", v2, m2}} {
+		for _, f := range mavenLibProject(group, spec.v, "http://unused.invalid/", spec.m) {
+			f.Path = strings.Replace(f.Path, "/work/lib/", "/work/"+spec.dir+"/", 1)
+			files = append(files, f)
+		}
+	}
 	build := RunClientResult(t, mavenImage, ClientOpts{
-		Cmd:     []string{"cd /work/lib && mvn -B -ntp -q package"},
-		Files:   mavenLibProject(group, version, "http://unused.invalid/", message),
+		Cmd:     []string{"set -e\ncd /work/v1 && mvn -B -ntp -q package\ncd /work/v2 && mvn -B -ntp -q package"},
+		Files:   files,
 		Mounts:  map[string]string{M2Volume: "/root/.m2/repository"},
 		Timeout: 15 * time.Minute,
 	})
 	if build.ExitCode != 0 {
-		t.Fatalf("build jar %s: exit %d\n%s", version, build.ExitCode, build.Output)
+		t.Fatalf("build jars %s/%s: exit %d\n%s", v1, v2, build.ExitCode, build.Output)
 	}
-	return build.ReadFile(t, "/work/lib/target/hello-"+version+".jar"), build.ReadFile(t, "/work/lib/pom.xml")
+	return build.ReadFile(t, "/work/v1/target/hello-"+v1+".jar"), build.ReadFile(t, "/work/v1/pom.xml"),
+		build.ReadFile(t, "/work/v2/target/hello-"+v2+".jar"), build.ReadFile(t, "/work/v2/pom.xml")
 }
 
 // nexusWantMirrorBlocked requires the 409 that a mint for the mirrored repo answers: its detail
@@ -1016,9 +1017,25 @@ func TestNexus(t *testing.T) {
 	group := "com.example.nexus" + randHex(4)
 	groupPath := strings.ReplaceAll(group, ".", "/")
 	message2 := "hello from " + group + " 1.1.0 mirrored from nexus"
-	jar1, pom1 := nexusMavenBuild(t, group, "1.0.0", "hello from "+group+" 1.0.0 mirrored from nexus")
-	jar2, pom2 := nexusMavenBuild(t, group, "1.1.0", message2)
-	debs := buildDebPackages(t)
+	var (
+		jar1, pom1, jar2, pom2 []byte
+		debs                   *debPackages
+	)
+	// Build Maven, Debian, and RPM fixtures in parallel while Nexus boots.
+	t.Run("fixtures", func(t *testing.T) {
+		t.Run("maven", func(t *testing.T) {
+			t.Parallel()
+			jar1, pom1, jar2, pom2 = nexusMavenBuildPair(t, group, "1.0.0", "hello from "+group+" 1.0.0 mirrored from nexus", "1.1.0", message2)
+		})
+		t.Run("deb", func(t *testing.T) {
+			t.Parallel()
+			debs = buildDebPackages(t)
+		})
+		t.Run("rpm", func(t *testing.T) {
+			t.Parallel()
+			buildRPMPackages(t)
+		})
+	})
 	raws := []nexusRawFile{
 		{"dist/readme.txt", []byte("mirrored from nexus " + randHex(8) + "\n")},
 		{"dist/app.bin", rawRandom(t, 128<<10)},
@@ -1319,37 +1336,25 @@ func TestNexus(t *testing.T) {
 		}
 
 		// Real clients read both syncs' files: Maven the new version, apt the new package and the
-		// one of the first sync, curl every raw file.
-		nexusMavenResolve(t, s, targets[rs.maven], group, "1.1.0", message2)
-		s.WaitDebianIndexed(t, targets[rs.apt])
-		key := s.DebianKey(t, targets[rs.apt], s.AdminBasic())
-		out := debAptInstall(t, s, targets[rs.apt], s.AdminUser, s.AdminPass, key)
-		if !strings.Contains(out, "RESULT: hello 2.0\n") || !strings.Contains(out, "NATIVE: native "+debs.arch) {
-			t.Fatalf("apt install after the second sync did not produce hello 2.0 and the native package:\n%s", out)
-		}
-		allRaws := append(slices.Clone(raws), rawNew)
-		var paths []string
-		for _, f := range allRaws {
-			paths = append(paths, f.path)
-		}
-		code, out := RunClient(t, curlImage, ClientOpts{
-			Cmd:   []string{"sh", "/work/run.sh"},
-			Files: []ContainerFile{{Path: "/work/run.sh", Content: nexusRawCurlScript, Mode: 0o755}},
-			Env: map[string]string{
-				"RAW_BASE":  s.InternalURL + "/raw/" + targets[rs.raw],
-				"RAW_PATHS": strings.Join(paths, " "),
-				"RAW_USER":  s.AdminUser,
-				"RAW_PASS":  s.AdminPass,
-			},
-			Timeout: 3 * time.Minute,
+		// one of the first sync, and HTTP every raw file.
+		t.Run("clients", func(t *testing.T) {
+			t.Run("maven", func(t *testing.T) {
+				t.Parallel()
+				nexusMavenResolve(t, s, targets[rs.maven], group, "1.1.0", message2)
+			})
+			t.Run("apt", func(t *testing.T) {
+				t.Parallel()
+				s.WaitDebianIndexed(t, targets[rs.apt])
+				key := s.DebianKey(t, targets[rs.apt], s.AdminBasic())
+				out := debAptInstall(t, s, targets[rs.apt], s.AdminUser, s.AdminPass, key)
+				if !strings.Contains(out, "RESULT: hello 2.0\n") || !strings.Contains(out, "NATIVE: native "+debs.arch) {
+					t.Fatalf("apt install after the second sync did not produce hello 2.0 and the native package:\n%s", out)
+				}
+			})
 		})
-		if code != 0 || !strings.Contains(out, "RAW DONE") {
-			t.Fatalf("curl client: exit %d:\n%s", code, out)
-		}
-		for _, f := range allRaws {
-			sum := sha256.Sum256(f.data)
-			if want := "SUM " + f.path + " " + hex.EncodeToString(sum[:]); !strings.Contains(out, want) {
-				t.Fatalf("curl output lacks %q:\n%s", want, out)
+		for _, f := range append(slices.Clone(raws), rawNew) {
+			if got := getFollowS3(t, s, nil, "/raw/"+targets[rs.raw]+"/"+f.path); !bytes.Equal(got, f.data) {
+				t.Fatalf("GET raw %s: got %d bytes, want %d bytes", f.path, len(got), len(f.data))
 			}
 		}
 

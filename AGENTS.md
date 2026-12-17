@@ -47,12 +47,13 @@ Linux. Use bun, not npm.
   computer, so every checkout, worktree and agent shares one cooldown and one run at a time. A
   subagent's run would spend the main agent's turn and refuse its run, so a subagent finishes its
   part, commits it and reports back, and the main agent tests the batch once.
-- **The tests of a zone fit in their budget**: 4 minutes on CI's runner, scaled to this computer
-  by a calibration that the run prints first, and 10 minutes for a whole run. Past it the run
-  fails. The budget keeps the suite
-  small and focused, so a test that does not fit gets leaner (fewer containers and client images,
-  one check per rule) rather than split off or given more time; `e2erun.ReferenceBudget` stays as
-  it is. The scale and macOS zones have no budget.
+- **The entire suite fits in its budget**: 5 minutes for all zones together (`core`, `clients`,
+  `import`, up to 3 minutes for any single zone) on the reference machine, scaled to this computer
+  by a single calibration that the run prints first. Every test must finish and pass within it;
+  past it the run fails. The budget keeps the suite small and focused, so a test that does not fit
+  gets leaner (fewer containers and client images, one check per rule) rather than split off or
+  given more time; `e2erun.ReferenceBudget` stays as it is. The scale and macOS zones have no
+  budget.
 - **Before the push, the zones the branch touches pass here:** core for a change to the server,
   clients for the CLI, import for the Nexus import, and the scale zone
   (`go tool task test scale`) for a hot query, an index or a request path. A change only to the

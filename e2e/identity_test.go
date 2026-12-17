@@ -45,11 +45,7 @@ func pngOf(t *testing.T, w, h int) []byte {
 // TestIdentity: the identity is public and starts at its default; an admin sets the name through
 // the settings, uploads a PNG that everyone fetches with its type and ETag, and removes it again.
 // The server refuses an SVG, an oversize file and an image too large on its long side.
-func TestIdentity(t *testing.T) {
-	t.Parallel()
-	// Its own server: it changes server_name and the logo.
-	s := StartServer(t, ServerOpts{})
-
+func testIdentity(t *testing.T, s *Server) {
 	def := getIdentity(t, s)
 	if def.Name == "" || def.Logo != nil || def.Customized {
 		t.Fatalf("default identity %+v: want a name, no logo, not customized", def)

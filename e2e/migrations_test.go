@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -58,16 +59,22 @@ func TestMigrations(t *testing.T) {
 	version := fmt.Sprintf("%04d", len(names)+1)
 	probeName := version + "_e2e_probe.sql"
 	probeFile := dir + "/" + probeName
-	older := BuildServer(t, "", "", "")
-	newer := BuildServerWith(t, "", "", "", map[string][]byte{probeFile: []byte(probeMigration)})
-	edited := BuildServerWith(t, "", "", "", map[string][]byte{
-		probeFile: []byte(probeMigration),
-		initFile:  append(initial, "\n-- E2E: an edit of an applied migration.\n"...),
+	// ServerImage already carries the unmodified binary ("older"); build newer and edited in parallel.
+	var newer, edited string
+	var buildWG sync.WaitGroup
+	buildWG.Go(func() {
+		newer = BuildServerWith(t, "", "", "", map[string][]byte{probeFile: []byte(probeMigration)})
+	})
+	buildWG.Go(func() {
+		edited = BuildServerWith(t, "", "", "", map[string][]byte{
+			probeFile: []byte(probeMigration),
+			initFile:  append(initial, "\n-- E2E: an edit of an applied migration.\n"...),
+		})
 	})
 
 	vol := NewDataVolume(t)
 	// Its own server: it runs older and newer server builds on one data volume and reads the log.
-	first := StartServer(t, ServerOpts{DataVolume: vol, Files: []ContainerFile{ServerBinary(older)}})
+	first := StartServer(t, ServerOpts{DataVolume: vol})
 	repo, user, pass := RandName("mig"), RandName("migu"), "migration-pass-1"
 	first.CreateRepo(t, repo, "raw", false, nil)
 	first.CreateUser(t, user, pass)
@@ -76,6 +83,7 @@ func TestMigrations(t *testing.T) {
 	resp, body := rawPut(t, first, path, []byte("written before the upgrade"), first.PublishAuth(t, first.AdminUser, repo))
 	wantStatus(t, resp, body, http.StatusCreated)
 	stopServer(t, first)
+	buildWG.Wait()
 
 	readBack := func(s *Server) {
 		t.Helper()
@@ -120,7 +128,7 @@ func TestMigrations(t *testing.T) {
 	}
 
 	wantRefusal(t, vol, edited, "core", names[0])
-	wantRefusal(t, vol, older, "core migration "+version)
+	wantRefusal(t, vol, "", "core migration "+version)
 
 	// Its own server: the newer build on the same data volume again.
 	third := StartServer(t, ServerOpts{DataVolume: vol, Files: []ContainerFile{ServerBinary(newer)}})
@@ -184,9 +192,13 @@ func stopServer(t *testing.T, s *Server) {
 // exit with an error whose output names each of facts.
 func wantRefusal(t *testing.T, vol, bin string, facts ...string) {
 	t.Helper()
+	var files []ContainerFile
+	if bin != "" {
+		files = []ContainerFile{ServerBinary(bin)}
+	}
 	r := RunClientResult(t, ServerImage, ClientOpts{
 		NoShell: true,
-		Files:   []ContainerFile{ServerBinary(bin)},
+		Files:   files,
 		Mounts:  map[string]string{vol: "/data"},
 		Timeout: 2 * time.Minute,
 	})

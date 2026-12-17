@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -49,15 +50,17 @@ func headDigest(t *testing.T, s *Server, auth Auth, name, ref string) string {
 	return resp.Header.Get("Docker-Content-Digest")
 }
 
-// dockerUsers creates the users of the registry tests: pusher (download, publish and delete on
-// priv; download and publish on pub) and reader (download on priv).
-func dockerUsers(t *testing.T, s *Server, priv, pub string) {
+// dockerUsers creates the users of a registry test with unique names: pusher (download, publish
+// and delete on priv; download and publish on pub) and reader (download on priv).
+func dockerUsers(t *testing.T, s *Server, priv, pub string) (pusher, reader string) {
 	t.Helper()
-	s.CreateUser(t, "pusher", "pusher-pass-1234")
-	s.CreateUser(t, "reader", "reader-pass-1234")
-	s.SetPerms(t, priv, "pusher", "repo.download", "repo.publish", "repo.delete")
-	s.SetPerms(t, pub, "pusher", "repo.download", "repo.publish")
-	s.SetPerms(t, priv, "reader", "repo.download")
+	pusher, reader = RandName("pusher"), RandName("reader")
+	s.CreateUser(t, pusher, "pusher-pass-1234")
+	s.CreateUser(t, reader, "reader-pass-1234")
+	s.SetPerms(t, priv, pusher, "repo.download", "repo.publish", "repo.delete")
+	s.SetPerms(t, pub, pusher, "repo.download", "repo.publish")
+	s.SetPerms(t, priv, reader, "repo.download")
+	return pusher, reader
 }
 
 // dockerSetting returns the effective value of the setting key (GET /api/settings).
@@ -122,6 +125,19 @@ func TestDockerChallengeScheme(t *testing.T) {
 		realm("through a trusted proxy with Forwarded proto=https", map[string]string{"Forwarded": `for="[2001:db8::1]";proto="HTTPS", for=10.0.0.1;proto=http`}, "https")
 		realm("through a trusted proxy with X-Forwarded-Proto http", map[string]string{"X-Forwarded-Proto": "http"}, "http")
 		realm("through a trusted proxy without a forwarded proto", nil, "http")
+
+		// A token request with a wrong password fails with 401 UNAUTHORIZED (kept here on its own
+		// server so TestDockerRegistry can run on shared servers without tripping IP rate limits).
+		priv := RandName("priv")
+		s.CreateRepo(t, priv, "docker", false, nil)
+		reader := RandName("reader")
+		s.CreateUser(t, reader, "reader-pass-1234")
+		s.SetPerms(t, priv, reader, "repo.download")
+		st, _, b := registryToken(t, s, Basic{reader, "wrong-password"}, "repository:"+priv+"/app:pull")
+		wantAPIStatus(t, "token with a bad password", st, b, http.StatusUnauthorized)
+		if ociErrorCode(b) != "UNAUTHORIZED" {
+			t.Fatalf("token with a bad password: %s", b)
+		}
 	})
 }
 
@@ -132,38 +148,40 @@ func TestDockerChallengeScheme(t *testing.T) {
 func TestDockerRegistry(t *testing.T) {
 	t.Parallel()
 	ForEachStorage(t, func(t *testing.T, opts ServerOpts) {
-		// Its own server: it makes a failed sign-in (a token request with a wrong password).
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		host := registryHost(s)
 		priv, pub := RandName("priv"), RandName("pub")
 		s.CreateRepo(t, priv, "docker", false, nil)
 		s.CreateRepo(t, pub, "docker", true, nil)
-		dockerUsers(t, s, priv, pub)
+		pusher, reader := dockerUsers(t, s, priv, pub)
 
-		d := StartDind(t, host)
+		d := SharedDind(t)
 		img := host + "/" + priv + "/app"
-		tok := PublishToken(t, s, "pusher", priv)
+		tok := PublishToken(t, s, pusher, priv)
 		login := func(user, pass string) string {
-			return fmt.Sprintf("docker logout %s >/dev/null 2>&1 || true\nprintf '%%s' '%s' | docker login %s -u %s --password-stdin\n", host, pass, host, user)
+			return fmt.Sprintf("printf '%%s' '%s' | docker login %s -u %s --password-stdin\n", pass, host, user)
 		}
 
 		t.Run("push and pull", func(t *testing.T) {
-			d.MustExec(t, "push and pull", "set -e\n"+DockerScratchImage("/ctx1", 20<<20, 1024, 100<<10)+"cd /ctx1 && sha256sum f0 f1 f2 > /sums && cd /\n"+
-				login("pusher", tok)+fmt.Sprintf(`docker build -q -t %[1]s:v1 /ctx1
+			ctxDir, outDir, ctr := "/tmp/"+RandName("ctx1"), "/tmp/"+RandName("out1"), RandName("c1")
+			d.MustExec(t, "push and pull", "set -e\n"+DockerConfig()+DockerScratchImage(ctxDir, 4<<20, 1024, 100<<10)+
+				"cd "+ctxDir+" && sha256sum f0 f1 f2 > "+ctxDir+"/sums && cd /\n"+
+				login(pusher, tok)+fmt.Sprintf(`docker build -q -t %[1]s:v1 %[2]s
 docker push %[1]s:v1
 docker rmi %[1]s:v1
 docker pull %[1]s:v1
-docker create --name c1 %[1]s:v1 /f0
-mkdir -p /out && docker cp c1:/f0 /out/f0 && docker cp c1:/f1 /out/f1 && docker cp c1:/f2 /out/f2
-docker rm c1
-cd /out && sha256sum -c /sums
-`, img))
+docker create --name %[3]s %[1]s:v1 /f0
+mkdir -p %[4]s && docker cp %[3]s:/f0 %[4]s/f0 && docker cp %[3]s:/f1 %[4]s/f1 && docker cp %[3]s:/f2 %[4]s/f2
+docker rm %[3]s
+cd %[4]s && sha256sum -c %[2]s/sums
+rm -rf %[2]s %[4]s
+`, img, ctxDir, ctr, outDir))
 			idx := headDigest(t, s, s.AdminBasic(), priv+"/app", "v1")
 			if !strings.HasPrefix(idx, "sha256:") {
 				t.Fatalf("HEAD of the pushed tag: Docker-Content-Digest %q", idx)
 			}
 		})
-		if opts.S3 != nil {
+		if s.S3 != nil {
 			return // the rest is the registry, not the store
 		}
 
@@ -199,20 +217,14 @@ cd /out && sha256sum -c /sums
 				t.Fatalf("bearer without the scope: challenge %q", ch)
 			}
 
-			st, _, b = registryToken(t, s, Basic{"reader", "wrong-password"}, "repository:"+priv+"/app:pull")
-			wantAPIStatus(t, "token with a bad password", st, b, http.StatusUnauthorized)
-			if ociErrorCode(b) != "UNAUTHORIZED" {
-				t.Fatalf("token with a bad password: %s", b)
-			}
-
 			// A single-segment name names no image.
 			resp, b = ociDo(t, s, http.MethodGet, "/v2/"+pub+"/manifests/v1", nil, nil, nil)
 			wantOCI(t, "a name without an image", resp, b, http.StatusNotFound, "NAME_UNKNOWN")
 		})
 
 		t.Run("password and read token cannot push", func(t *testing.T) {
-			readTok := s.CreateToken(t, "reader", "reader-pass-1234", "docker")
-			for _, cred := range []Basic{{"reader", "reader-pass-1234"}, {"reader", readTok}} {
+			readTok := s.CreateToken(t, reader, "reader-pass-1234", "docker")
+			for _, cred := range []Basic{{reader, "reader-pass-1234"}, {reader, readTok}} {
 				st, bearer, b := registryToken(t, s, cred, "repository:"+priv+"/app:pull,push")
 				wantAPIStatus(t, "token for a push with a password or read token", st, b, http.StatusOK)
 				headDigest(t, s, bearer, priv+"/app", "v1")
@@ -225,7 +237,7 @@ cd /out && sha256sum -c /sums
 
 		t.Run("anonymous pull", func(t *testing.T) {
 			layer := rawRandom(t, 4096)
-			mh, _, _ := ociImage(t, s, Basic{"pusher", PublishToken(t, s, "pusher", pub)}, pub+"/app", "v1", nil, layer)
+			mh, _, _ := ociImage(t, s, Basic{pusher, PublishToken(t, s, pusher, pub)}, pub+"/app", "v1", nil, layer)
 			st, anon, b := registryToken(t, s, nil, "repository:"+pub+"/app:pull")
 			wantAPIStatus(t, "anonymous token for the public repo", st, b, http.StatusOK)
 			if got := headDigest(t, s, anon, pub+"/app", "v1"); got != "sha256:"+mh {
@@ -239,7 +251,7 @@ cd /out && sha256sum -c /sums
 
 		t.Run("tag move", func(t *testing.T) {
 			old := headDigest(t, s, s.AdminBasic(), priv+"/app", "v1")
-			ociImage(t, s, Basic{"pusher", tok}, priv+"/app", "v1", nil, rawRandom(t, 4096))
+			ociImage(t, s, Basic{pusher, tok}, priv+"/app", "v1", nil, rawRandom(t, 4096))
 			if moved := headDigest(t, s, s.AdminBasic(), priv+"/app", "v1"); moved == old {
 				t.Fatalf("the tag v1 still names %s after the push of another image", old)
 			}
@@ -247,8 +259,9 @@ cd /out && sha256sum -c /sums
 			wantOCI(t, "GET the old digest after the tag moved", resp, body, http.StatusOK, "")
 		})
 		t.Run("multi-platform index", func(t *testing.T) {
-			d.MustExec(t, "multi-platform push", "set -e\n"+DockerScratchImage("/ctx3", 3000, 5000)+login("pusher", tok)+fmt.Sprintf(
-				"docker build -q --platform linux/amd64,linux/arm64 --provenance=false --sbom=false -t %[1]s:multi /ctx3\ndocker push %[1]s:multi\n", img))
+			ctxDir := "/tmp/" + RandName("ctx3")
+			d.MustExec(t, "multi-platform push", "set -e\n"+DockerConfig()+DockerScratchImage(ctxDir, 3000, 5000)+login(pusher, tok)+fmt.Sprintf(
+				"docker build -q --platform linux/amd64,linux/arm64 --provenance=false --sbom=false -t %[1]s:multi %[2]s\ndocker push %[1]s:multi\nrm -rf %[2]s\n", img, ctxDir))
 			resp, b := ociDo(t, s, http.MethodGet, "/v2/"+priv+"/app/manifests/multi", nil, s.AdminBasic(), nil)
 			wantOCI(t, "GET the index", resp, b, http.StatusOK, "")
 			var idx struct {
@@ -270,7 +283,7 @@ cd /out && sha256sum -c /sums
 			if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "index") && !strings.Contains(ct, "list") || !slices.Equal(archs, []string{"amd64", "arm64"}) {
 				t.Fatalf("index: Content-Type %q, platforms %v: %s", ct, archs, b)
 			}
-			d.MustExec(t, "pull one platform", fmt.Sprintf("set -e\ndocker pull --platform linux/arm64 %s:multi\n", img))
+			d.MustExec(t, "pull one platform", "set -e\n"+DockerConfig()+login(pusher, tok)+fmt.Sprintf("docker pull --platform linux/arm64 %s:multi\n", img))
 		})
 
 		t.Run("allowed networks", func(t *testing.T) {
@@ -339,17 +352,16 @@ func TestDockerConformance(t *testing.T) {
 func TestDockerRegistryAPI(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		// Its own server: it reads the catalog of every image of the server.
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		priv, pub, dst := RandName("priv"), RandName("pub"), RandName("dst")
 		s.CreateRepo(t, priv, "docker", false, nil)
 		s.CreateRepo(t, pub, "docker", true, nil)
 		s.CreateRepo(t, dst, "docker", false, nil)
-		dockerUsers(t, s, priv, pub)
-		s.SetPerms(t, dst, "pusher", "repo.download", "repo.publish", "repo.delete")
-		pubAuth := Basic{"pusher", PublishToken(t, s, "pusher", pub)}
-		privAuth := Basic{"pusher", PublishToken(t, s, "pusher", priv)}
-		dstAuth := Basic{"pusher", PublishToken(t, s, "pusher", dst)}
+		pusher, reader := dockerUsers(t, s, priv, pub)
+		s.SetPerms(t, dst, pusher, "repo.download", "repo.publish", "repo.delete")
+		pubAuth := Basic{pusher, PublishToken(t, s, pusher, pub)}
+		privAuth := Basic{pusher, PublishToken(t, s, pusher, priv)}
+		dstAuth := Basic{pusher, PublishToken(t, s, pusher, dst)}
 		layer := rawRandom(t, 200<<10)
 		ociImage(t, s, pubAuth, pub+"/base", "v1", nil, layer)
 		ociImage(t, s, privAuth, priv+"/secret", "v1", nil, rawRandom(t, 4096))
@@ -417,18 +429,32 @@ func TestDockerRegistryAPI(t *testing.T) {
 		t.Run("catalog", func(t *testing.T) {
 			catalog := func(auth Auth) []string {
 				t.Helper()
-				resp, b := ociDo(t, s, http.MethodGet, "/v2/_catalog", nil, auth, nil)
-				wantOCI(t, "GET /v2/_catalog", resp, b, http.StatusOK, "")
-				var c struct {
-					Repositories []string `json:"repositories"`
+				var all []string
+				path := "/v2/_catalog?n=1000"
+				for range 50 {
+					resp, b := ociDo(t, s, http.MethodGet, path, nil, auth, nil)
+					wantOCI(t, "GET "+path, resp, b, http.StatusOK, "")
+					var c struct {
+						Repositories []string `json:"repositories"`
+					}
+					if err := json.Unmarshal(b, &c); err != nil {
+						t.Fatal(err)
+					}
+					all = append(all, c.Repositories...)
+					link := resp.Header.Get("Link")
+					if !strings.Contains(link, `rel="next"`) {
+						return all
+					}
+					start, end := strings.IndexByte(link, '<'), strings.IndexByte(link, '>')
+					if start < 0 || end <= start {
+						return all
+					}
+					path = link[start+1 : end]
 				}
-				if err := json.Unmarshal(b, &c); err != nil {
-					t.Fatal(err)
-				}
-				return c.Repositories
+				return all
 			}
 			has := func(names []string, name string) bool { return slices.Contains(names, name) }
-			user := catalog(Basic{"reader", "reader-pass-1234"})
+			user := catalog(Basic{reader, "reader-pass-1234"})
 			if !has(user, priv+"/secret") || !has(user, pub+"/base") || has(user, dst+"/base") {
 				t.Fatalf("catalog of reader: %v", user)
 			}
@@ -486,7 +512,7 @@ func TestDockerGC(t *testing.T) {
 			if vol != "" {
 				keys = FSBlobs(t, vol)
 			} else {
-				keys = opts.S3.Blobs(t)
+				keys = s.S3.Blobs(t)
 			}
 			out := map[string]bool{}
 			for _, h := range keys {
@@ -494,8 +520,9 @@ func TestDockerGC(t *testing.T) {
 			}
 			return out
 		}
+		have := stored()
 		for _, h := range []string{sha256Hex(onlyA), aConfig, aHex} {
-			if !stored()[h] {
+			if !have[h] {
 				t.Fatalf("the blob %s of image a is not in the store", h)
 			}
 		}
@@ -512,19 +539,27 @@ func TestDockerGC(t *testing.T) {
 		grace := dockerSetting(t, s, "docker.link_grace")
 		s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"docker.link_grace": "1s"}, s.Admin(), nil)
 
-		deadline := time.Now().Add(2 * time.Minute)
-		for {
+		if vol != "" {
+			FSBlobsWaitGone(t, vol, []string{blobKey(sha256Hex(onlyA)), blobKey(aConfig), blobKey(sha256Hex(aBytes))}, 2*time.Minute)
 			now := stored()
-			if !now[sha256Hex(onlyA)] && !now[aConfig] && !now[sha256Hex(aBytes)] {
-				if !now[sha256Hex(shared)] || !now[sha256Hex(onlyB)] || !now[bHex] {
-					t.Fatal("the blob GC deleted a blob that image b uses")
+			if !now[sha256Hex(shared)] || !now[sha256Hex(onlyB)] || !now[bHex] {
+				t.Fatal("the blob GC deleted a blob that image b uses")
+			}
+		} else {
+			deadline := time.Now().Add(2 * time.Minute)
+			for {
+				now := stored()
+				if !now[sha256Hex(onlyA)] && !now[aConfig] && !now[sha256Hex(aBytes)] {
+					if !now[sha256Hex(shared)] || !now[sha256Hex(onlyB)] || !now[bHex] {
+						t.Fatal("the blob GC deleted a blob that image b uses")
+					}
+					break
 				}
-				break
+				if time.Now().After(deadline) {
+					t.Fatalf("the blobs of the deleted image a are still in the store after 2 minutes")
+				}
+				time.Sleep(time.Second)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the blobs of the deleted image a are still in the store after 2 minutes")
-			}
-			time.Sleep(time.Second)
 		}
 		resp, body = ociDo(t, s, http.MethodGet, "/v2/"+repo+"/b/manifests/v1", nil, auth, nil)
 		wantOCI(t, "GET image b after the GC", resp, body, http.StatusOK, "")
@@ -538,7 +573,7 @@ func TestDockerGC(t *testing.T) {
 			}
 		}
 
-		if opts.S3 != nil {
+		if s.S3 != nil {
 			return // the folder delete is the byte pipeline, not the store
 		}
 
@@ -551,11 +586,18 @@ func TestDockerGC(t *testing.T) {
 		// expose it), so the first batch holds the 499 links (_blobs/ sorts first) and a child
 		// manifest of the index, and the other manifests and the tags come later.
 		big := repo + "/big"
-		var layers []map[string]any
-		for range 497 {
-			l := rawRandom(t, 64)
-			layers = append(layers, map[string]any{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": "sha256:" + ociBlob(t, s, auth, big, l), "size": len(l)})
+		layers := make([]map[string]any, 497)
+		sem := make(chan struct{}, 16)
+		var wg sync.WaitGroup
+		for i := range layers {
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				l := rawRandom(t, 64)
+				layers[i] = map[string]any{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": "sha256:" + ociBlob(t, s, auth, big, l), "size": len(l)}
+			})
 		}
+		wg.Wait()
 		var configs, children [2][]byte
 		var index []byte
 		for {

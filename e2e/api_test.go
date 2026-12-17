@@ -108,9 +108,13 @@ func TestAPISession(t *testing.T) {
 	apiWant(t, s, http.MethodPost, "/api/auth/logout", nil, sess, http.StatusNoContent)
 	apiWant(t, s, http.MethodGet, "/api/me", nil, sess, http.StatusUnauthorized)
 
+	// Tokens and session-rule checks run on this server before session_ttl is shortened.
+	t.Run("tokens", func(t *testing.T) { testAPITokens(t, s) })
+	t.Run("session rule", func(t *testing.T) { testAPISessionRule(t, s) })
+
 	// A UI session ends session_ttl after its last use and session_max_age after the sign-in,
 	// however active: each use moves its end, and the cookie's, later, up to that limit.
-	const ttl, maxAge = 3 * time.Second, 6 * time.Second
+	const ttl, maxAge = 2 * time.Second, 4 * time.Second
 	s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"session_ttl": ttl.String(), "session_max_age": maxAge.String()}, s.Admin(), nil)
 	sessionCookie := func(resp *http.Response) *http.Cookie {
 		for _, c := range resp.Cookies() {
@@ -159,14 +163,12 @@ func TestAPISession(t *testing.T) {
 	}
 }
 
-func TestAPITokens(t *testing.T) {
-	t.Parallel()
-	// Its own server: it makes a failed sign-in (the deleted token).
-	s := StartServer(t, ServerOpts{})
-	s.CreateUser(t, "alice", "alice-password-1")
-	s.CreateUser(t, "bob", "bob-password-1")
-	alice, bob := Basic{"alice", "alice-password-1"}, Basic{"bob", "bob-password-1"}
-	aliceUI, bobUI := s.SignIn(t, "alice", "alice-password-1"), s.SignIn(t, "bob", "bob-password-1")
+func testAPITokens(t *testing.T, s *Server) {
+	u1, u2 := RandName("alice"), RandName("bob")
+	s.CreateUser(t, u1, "alice-password-1")
+	s.CreateUser(t, u2, "bob-password-1")
+	alice, bob := Basic{u1, "alice-password-1"}, Basic{u2, "bob-password-1"}
+	aliceUI, bobUI := s.SignIn(t, u1, "alice-password-1"), s.SignIn(t, u2, "bob-password-1")
 
 	var tok struct {
 		ID    any    `json:"id"`
@@ -218,10 +220,7 @@ func TestAPITokens(t *testing.T) {
 // TestAPISessionRule checks where each credential works on the JSON API (SPEC.md "Auth model"):
 // a route that changes state, or an admin route, needs a UI session, so an admin password
 // alone cannot go around the second factor. HTTP Basic keeps working for the read routes.
-func TestAPISessionRule(t *testing.T) {
-	t.Parallel()
-	// Its own server: it makes a failed sign-in (a password change without the current password).
-	s := StartServer(t, ServerOpts{})
+func testAPISessionRule(t *testing.T, s *Server) {
 	repo := RandName("rule")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	s.CreateUser(t, "frank", "frank-password-1")
@@ -567,17 +566,20 @@ func TestAPIAssetsPagination(t *testing.T) {
 
 func TestAPISearch(t *testing.T) {
 	t.Parallel()
-	// Its own server: it searches every repo of the server.
-	s := StartServer(t, ServerOpts{})
-	s.CreateUser(t, "erin", "erin-password-1")
-	erin := Basic{"erin", "erin-password-1"}
+	s := SharedServer(t)
+	erinName := RandName("erin")
+	s.CreateUser(t, erinName, "erin-password-1")
+	erin := Basic{erinName, "erin-password-1"}
 	open, hidden := RandName("open"), RandName("hidden")
 	s.CreateRepo(t, open, "maven", false, nil)
 	s.CreateRepo(t, hidden, "maven", false, nil)
-	s.SetPerms(t, open, "erin", "repo.download")
+	s.SetPerms(t, open, erinName, "repo.download")
 
-	apiMavenPut(t, s, open, "com/acme/zebrafish/1.0/zebrafish-1.0.txt", "a")
-	apiMavenPut(t, s, hidden, "com/acme/zebrafish/2.0/zebrafish-2.0.txt", "b")
+	// Unique word per test run so trigram searches match only this test's repos on a shared server.
+	word := "zbf" + randHex(4)
+	needle := word[1 : len(word)-1]
+	apiMavenPut(t, s, open, "com/acme/"+word+"/1.0/"+word+"-1.0.txt", "a")
+	apiMavenPut(t, s, hidden, "com/acme/"+word+"/2.0/"+word+"-2.0.txt", "b")
 
 	search := func(auth Auth, q string) string {
 		t.Helper()
@@ -591,20 +593,20 @@ func TestAPISearch(t *testing.T) {
 	// The admin sees both files once the index holds them; the searches after it run once.
 	var b string
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		b = search(s.Admin(), "ebraf")
-		if strings.Contains(b, "zebrafish-1.0.txt") && strings.Contains(b, "zebrafish-2.0.txt") || time.Now().After(deadline) {
+		b = search(s.Admin(), needle)
+		if strings.Contains(b, word+"-1.0.txt") && strings.Contains(b, word+"-2.0.txt") || time.Now().After(deadline) {
 			break
 		}
 	}
-	if !strings.Contains(b, "zebrafish-1.0.txt") || !strings.Contains(b, "zebrafish-2.0.txt") {
+	if !strings.Contains(b, word+"-1.0.txt") || !strings.Contains(b, word+"-2.0.txt") {
 		t.Fatalf("admin search: %s", b)
 	}
-	b = search(erin, "ebraf")
-	if !strings.Contains(b, "zebrafish-1.0.txt") || strings.Contains(b, "zebrafish-2.0.txt") || strings.Contains(b, hidden) {
+	b = search(erin, needle)
+	if !strings.Contains(b, word+"-1.0.txt") || strings.Contains(b, word+"-2.0.txt") || strings.Contains(b, hidden) {
 		t.Fatalf("erin search leaks or misses: %s", b)
 	}
-	b = search(nil, "ebraf")
-	if strings.Contains(b, "zebrafish-") {
+	b = search(nil, needle)
+	if strings.Contains(b, word+"-") {
 		t.Fatalf("anonymous search sees private repos: %s", b)
 	}
 	apiWant(t, s, http.MethodGet, "/api/search?q=ab", nil, s.Admin(), http.StatusBadRequest)
@@ -613,8 +615,8 @@ func TestAPISearch(t *testing.T) {
 	// each in the order it stored them, over full pages; the first page counts the matches of each
 	// repo.
 	for _, v := range []string{"3.0", "4.0"} {
-		apiMavenPut(t, s, hidden, "com/acme/zebrafish/"+v+"/zebrafish-"+v+".txt", "c")
-		apiMavenPut(t, s, open, "com/acme/zebrafish/"+v+"/zebrafish-"+v+".txt", "d")
+		apiMavenPut(t, s, hidden, "com/acme/"+word+"/"+v+"/"+word+"-"+v+".txt", "c")
+		apiMavenPut(t, s, open, "com/acme/"+word+"/"+v+"/"+word+"-"+v+".txt", "d")
 	}
 	type hit struct{ Repo, Path string }
 	type searchPage struct {
@@ -632,7 +634,7 @@ func TestAPISearch(t *testing.T) {
 		after := ""
 		for i := 0; ; i++ {
 			var p searchPage
-			apiJSON(t, s, http.MethodGet, "/api/search?q=ebraf&limit=2"+after, nil, auth, 200, &p)
+			apiJSON(t, s, http.MethodGet, "/api/search?q="+needle+"&limit=2"+after, nil, auth, 200, &p)
 			if (i == 0) != (p.Repos != nil) {
 				t.Fatalf("page %d: repos %v, want them on the first page only", i, p.Repos)
 			}
@@ -654,7 +656,7 @@ func TestAPISearch(t *testing.T) {
 	paths := func(repo string, versions ...string) []hit {
 		out := []hit{}
 		for _, v := range versions {
-			out = append(out, hit{repo, "com/acme/zebrafish/" + v + "/zebrafish-" + v + ".txt"})
+			out = append(out, hit{repo, "com/acme/" + word + "/" + v + "/" + word + "-" + v + ".txt"})
 		}
 		return out
 	}

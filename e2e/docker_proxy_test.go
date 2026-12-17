@@ -95,6 +95,23 @@ func telesphorepoRemote(t *testing.T) *proxyRemote {
 	}
 }
 
+// sharedTelesphorepoRemote uses SharedRemoteServer with a private docker repo for tests that need
+// an unmodified second server as a proxy upstream (never stopped, no logs read).
+func sharedTelesphorepoRemote(t *testing.T) *proxyRemote {
+	t.Helper()
+	remote := SharedRemoteServer(t)
+	repo := RandName("rpriv")
+	user, pass := RandName("remuser"), "remuser-pass-1234"
+	remote.CreateRepo(t, repo, "docker", false, nil)
+	remote.CreateUser(t, user, pass)
+	remote.SetPerms(t, repo, user, "repo.download")
+	push := remote.PublishAuth(t, remote.AdminUser, repo)
+	return &proxyRemote{
+		kind: "telesphorepo", url: remote.InternalURL + "/" + repo + "/", user: user, pass: pass, prefix: repo + "/",
+		client: registryClient{base: remote.URL, auth: push.apply},
+	}
+}
+
 // distributionRemote starts the distribution registry with an htpasswd user.
 func distributionRemote(t *testing.T) *proxyRemote {
 	t.Helper()
@@ -165,11 +182,16 @@ func TestDockerProxy(t *testing.T) {
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
 		// Its own server: it changes docker.link_grace.
 		s := StartServer(t, opts)
-		host := registryHost(s)
-		d := StartDind(t, host)
-		for _, start := range []func(*testing.T) *proxyRemote{telesphorepoRemote, distributionRemote} {
-			rm := start(t)
-			t.Run(rm.kind, func(t *testing.T) { dockerProxyCase(t, s, d, rm) })
+		d := SharedDind(t)
+		s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"docker.link_grace": "1s"}, s.Admin(), nil)
+		for _, tc := range []struct {
+			name  string
+			start func(*testing.T) *proxyRemote
+		}{{"telesphorepo", telesphorepoRemote}, {"distribution", distributionRemote}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dockerProxyCase(t, s, d, tc.start(t))
+			})
 		}
 	})
 }
@@ -177,7 +199,7 @@ func TestDockerProxy(t *testing.T) {
 func dockerProxyCase(t *testing.T, s *Server, d *Dind, rm *proxyRemote) {
 	host := registryHost(s)
 	arch := hostArch()
-	v1 := tarImage(t, arch, rawRandom(t, 30<<20), rawRandom(t, 4096))
+	v1 := tarImage(t, arch, rawRandom(t, 4<<20), rawRandom(t, 4096))
 	rm.client.pushImage(t, rm.prefix+"app", "v1", v1)
 	other := tarImage(t, arch, rawRandom(t, 8192))
 	rm.client.pushImage(t, rm.prefix+"other", "v1", other)
@@ -197,7 +219,7 @@ func dockerProxyCase(t *testing.T, s *Server, d *Dind, rm *proxyRemote) {
 	ref := host + "/" + prx + "/app:v1"
 	blobGets := func() int { return rm.count(t, http.MethodGet, "/v2/"+rm.prefix+"app/blobs/") }
 	t.Run("pull", func(t *testing.T) {
-		d.MustExec(t, "pull through the proxy", fmt.Sprintf("set -e\ndocker rmi -f %[1]s >/dev/null 2>&1 || true\ndocker pull %[1]s\n", ref))
+		d.MustExec(t, "pull through the proxy", "set -e\n"+DockerConfig()+fmt.Sprintf("docker rmi -f %[1]s >/dev/null 2>&1 || true\ndocker pull %[1]s\n", ref))
 		for _, h := range v1.Layers {
 			st, b := s.API(t, http.MethodGet, "/api/repos/"+prx+"/file?path=app/_blobs/sha256/"+h, nil, s.Admin())
 			wantAPIStatus(t, "the cached layer "+h[:12], st, b, http.StatusOK)
@@ -248,9 +270,6 @@ func dockerProxyCase(t *testing.T, s *Server, d *Dind, rm *proxyRemote) {
 		if cached("app/_manifests/sha256/" + v1.Hex) {
 			t.Fatal("the proxy keeps the manifest of the moved tag")
 		}
-		grace := dockerSetting(t, s, "docker.link_grace")
-		s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"docker.link_grace": "1s"}, s.Admin(), nil)
-		defer s.MustAPI(t, http.MethodPatch, "/api/settings", map[string]any{"docker.link_grace": grace}, s.Admin(), nil)
 		deadline := time.Now().Add(time.Minute)
 		for _, h := range v1.Order {
 			for cached("app/_blobs/sha256/" + h) {

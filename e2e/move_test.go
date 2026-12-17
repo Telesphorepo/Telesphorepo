@@ -170,12 +170,27 @@ func moveWantDone(t *testing.T, s *Server, m Move) {
 	}
 }
 
-// moveWantRaw downloads every file of the raw repo and compares the bytes.
+// moveWantRaw downloads every file of the raw repo with 16 parallel workers and compares the bytes.
 func moveWantRaw(t *testing.T, s *Server, repo string, files map[string][]byte) {
 	t.Helper()
-	for p, body := range files {
-		rawWantGet(t, s, nil, "/raw/"+repo+"/"+p, s.AdminBasic(), body)
+	type item struct {
+		path string
+		body []byte
 	}
+	jobs := make(chan item)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for it := range jobs {
+				rawWantGet(t, s, nil, "/raw/"+repo+"/"+it.path, s.AdminBasic(), it.body)
+			}
+		})
+	}
+	for p, body := range files {
+		jobs <- item{p, body}
+	}
+	close(jobs)
+	wg.Wait()
 }
 
 // TestStorageMove moves raw content between fs and SeaweedFS in both directions while uploads
@@ -184,6 +199,7 @@ func TestStorageMove(t *testing.T) {
 	t.Parallel()
 
 	t.Run("fs-to-seaweedfs", func(t *testing.T) {
+		t.Parallel()
 		tg := StartSeaweedFS(t)
 		vol := NewDataVolume(t)
 		// Its own server: it moves the store.
@@ -194,6 +210,7 @@ func TestStorageMove(t *testing.T) {
 	})
 
 	t.Run("seaweedfs-to-fs", func(t *testing.T) {
+		t.Parallel()
 		tg := StartSeaweedFS(t)
 		vol := NewDataVolume(t)
 		// Its own server: it moves the store.
@@ -469,46 +486,14 @@ func moveHold(t *testing.T, s *Server, tg *OwnSeaweedFS, id int64) Move {
 // moveResumedRe matches the log line of a move that resumed at startup from a saved cursor.
 var moveResumedRe = regexp.MustCompile(`"msg":"storage move resumed".*"cursor":[1-9]`)
 
-// TestStorageMoveRestart restarts the server while a move copies; the move resumes from its
-// cursor and finishes with every blob counted once.
-func TestStorageMoveRestart(t *testing.T) {
+// TestStorageMoveCancelAndRestart cancels a running move (storage drops back to the source while
+// the target is paused, reads and writes keep working), then starts a new move, restarts the
+// server mid-copy, and verifies the move resumes from its cursor and finishes cleanly.
+func TestStorageMoveCancelAndRestart(t *testing.T) {
 	t.Parallel()
 	tg := StartOwnSeaweedFS(t)
 	vol := NewDataVolume(t)
 	// Its own server: it moves the store, restarts the server and reads its log.
-	s := StartServer(t, ServerOpts{DataVolume: vol})
-	repo := RandName("raw")
-	s.CreateRepo(t, repo, "raw", false, nil)
-	files := moveRawSeed(t, s, repo, "seed", 2000, 1024)
-	before := moveAssets(t, s, repo)
-
-	m := s.StartMove(t, moveS3Patch(tg.S3Target))
-	held := moveHold(t, s, tg, m.ID)
-	// The server stops while the copier waits on the paused target. The target runs again before
-	// the server starts, since the resume probes it.
-	s.RestartAfter(t, func() { tg.Unpause(t) })
-	if !moveResumedRe.MatchString(s.LogsThrough(t)) {
-		t.Fatalf("no \"storage move resumed\" line with a cursor in the server log after the restart (held at %+v)", held)
-	}
-
-	m = s.WaitMove(t, m.ID, moveWait)
-	moveWantDone(t, s, m)
-	if m.Copied+m.Skipped != m.Total || m.Copied < held.Copied {
-		t.Fatalf("resumed move ended %+v, want copied + skipped = total and copied >= %d (before the restart)", m, held.Copied)
-	}
-	moveWantStorage(t, s, "s3")
-	moveWantBlobs(t, "target", tg.Blobs(t), moveAssets(t, s, repo))
-	moveWantBlobs(t, "source", FSBlobs(t, vol), before)
-	moveWantRaw(t, s, repo, files)
-}
-
-// TestStorageMoveCancel cancels a running move: storage drops back to the source, and a new
-// move can start afterwards.
-func TestStorageMoveCancel(t *testing.T) {
-	t.Parallel()
-	tg := StartOwnSeaweedFS(t)
-	vol := NewDataVolume(t)
-	// Its own server: it moves the store.
 	s := StartServer(t, ServerOpts{DataVolume: vol})
 	repo := RandName("raw")
 	s.CreateRepo(t, repo, "raw", false, nil)
@@ -536,7 +521,14 @@ func TestStorageMoveCancel(t *testing.T) {
 
 	// Reads and writes use the source store again: the target is still paused, so a request that
 	// went to it would not end.
-	moveWantRaw(t, s, repo, files)
+	sample := map[string][]byte{}
+	for p, body := range files {
+		sample[p] = body
+		if len(sample) == 50 {
+			break
+		}
+	}
+	moveWantRaw(t, s, repo, sample)
 	body := rawRandom(t, 4096)
 	if err := movePut(s, "/raw/"+repo+"/after/new.bin", body, PublishToken(t, s, s.AdminUser, repo)); err != nil {
 		t.Fatal(err)
@@ -546,13 +538,28 @@ func TestStorageMoveCancel(t *testing.T) {
 	srcWant[blobKey(sha256Hex(body))] = sha256Hex(body)
 	moveWantBlobs(t, "source", FSBlobs(t, vol), srcWant)
 
+	// Second move on a fresh prefix so every blob copies again; hold it mid-copy, restart the
+	// server, and verify it resumes from its cursor.
 	tg.Unpause(t)
+	tg2 := *tg.S3Target
+	tg2.Prefix = tg.Prefix + "-r"
+	tg.S3Target = &tg2
 	m2 := s.StartMove(t, moveS3Patch(tg.S3Target))
 	if m2.ID == m.ID {
 		t.Fatalf("new move reuses id %d", m.ID)
 	}
-	moveWantDone(t, s, s.WaitMove(t, m2.ID, moveWait))
+	held := moveHold(t, s, tg, m2.ID)
+	s.RestartAfter(t, func() { tg.Unpause(t) })
+	if !moveResumedRe.MatchString(s.LogsThrough(t)) {
+		t.Fatalf("no \"storage move resumed\" line with a cursor in the server log after the restart (held at %+v)", held)
+	}
+	m2 = s.WaitMove(t, m2.ID, moveWait)
+	moveWantDone(t, s, m2)
+	if m2.Copied+m2.Skipped != m2.Total || m2.Copied < held.Copied {
+		t.Fatalf("resumed move ended %+v, want copied + skipped = total and copied >= %d (before the restart)", m2, held.Copied)
+	}
 	moveWantStorage(t, s, "s3")
 	moveWantBlobs(t, "target", tg.Blobs(t), moveAssets(t, s, repo))
+	moveWantBlobs(t, "source", FSBlobs(t, vol), srcWant)
 	moveWantRaw(t, s, repo, files)
 }

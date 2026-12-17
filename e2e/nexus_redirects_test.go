@@ -20,11 +20,7 @@ import (
 // rewrites on the canonical host across raw, Maven (with repo rename redirect), private repos,
 // npm (scoped %2f package and tarball URL base), and PyPI (Location header rewrite), plus 308
 // forwarding from an alias_domains host, 405 on writes, and 404 on non-repo-rooted formats (Docker).
-func TestNexusRedirects(t *testing.T) {
-	t.Parallel()
-	// Its own server: it changes nexus.redirects and alias_domains.
-	s := StartServer(t, ServerOpts{})
-
+func testNexusRedirects(t *testing.T, s *Server) {
 	pub, priv, mvn, npmRepo, pyRepo, img := RandName("nxpub"), RandName("nxpriv"), RandName("nxmvn"), RandName("nxnpm"), RandName("nxpy"), RandName("nximg")
 	s.CreateRepo(t, pub, "raw", true, nil)
 	s.CreateRepo(t, priv, "raw", false, nil)

@@ -9,9 +9,7 @@ import "testing"
 // reaches is still checked.
 func TestQueryPlans(t *testing.T) {
 	t.Parallel()
-	// Its own server: it runs a command in the server container, on a fresh database.
-	s := StartServer(t, ServerOpts{})
-	code, out := s.Exec(t, "", "/telesphorepo-server", "dbcheck")
+	code, out := RunClient(t, ServerImage, ClientOpts{NoShell: true, Cmd: []string{"dbcheck"}})
 	if code != 0 {
 		t.Fatalf("telesphorepo-server dbcheck: exit %d:\n%s", code, out)
 	}

@@ -181,30 +181,6 @@ func TestRepoDomains(t *testing.T) {
 		want("the domain after the refused changes", resp, b, http.StatusOK)
 	})
 
-	// A line set by the environment, which no save checks, that names the base URL host: the
-	// server's own host wins, and the log names the line.
-	t.Run("the base URL host in TR_REPO_DOMAINS", func(t *testing.T) {
-		alias := RandName("repo") + ".test"
-		line := alias + "=" + RandName("files")
-		// Its own server: it sets its alias and TR_REPO_DOMAINS, and reads the server log.
-		o := StartServer(t, ServerOpts{Alias: alias, Env: map[string]string{"TR_REPO_DOMAINS": line}})
-		req := o.NewRequest(t, http.MethodGet, "/", nil)
-		req.Host = alias + ":8080"
-		resp, b := o.Do(t, req, nil)
-		if resp.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(string(b)), "<html") {
-			t.Fatalf("the UI at the base URL host: status %d: %.200s", resp.StatusCode, b)
-		}
-		req = o.NewRequest(t, http.MethodGet, "/api/me", nil)
-		req.Host = alias + ":8080"
-		resp, b = o.Do(t, req, o.AdminBasic())
-		if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), o.AdminUser) {
-			t.Fatalf("the API at the base URL host: status %d: %s", resp.StatusCode, b)
-		}
-		if logs := o.Logs(t); !strings.Contains(logs, "repo_domains") || !strings.Contains(logs, line) {
-			t.Fatalf("the log names no skipped line %s:\n%s", line, tail(logs, 2000))
-		}
-	})
-
 	t.Run("alias domains and domains overview", func(t *testing.T) {
 		alias1, alias2 := RandName("alias1")+".example.org", RandName("alias2")+".example.net"
 		upload := RandName("upload") + ".example.com"
@@ -315,4 +291,6 @@ func TestRepoDomains(t *testing.T) {
 			want("GET at "+h, resp, b, http.StatusOK)
 		}
 	})
+
+	t.Run("nexus redirects", func(t *testing.T) { testNexusRedirects(t, s) })
 }

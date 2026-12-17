@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -232,6 +233,14 @@ dotnet nuget delete %[1]s 1.1.0 --source tr --api-key "$API_KEY" --non-interacti
 		if resp, _ := s.Do(t, s.NewRequest(t, http.MethodGet, "/nuget/"+repo+"/index.json", nil), nil); resp.StatusCode != http.StatusUnauthorized ||
 			!strings.HasPrefix(resp.Header.Get("WWW-Authenticate"), "Basic") {
 			t.Fatalf("anonymous service index of a private repo: status %d, WWW-Authenticate %q, want 401 Basic", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+		}
+		if s.S3 != nil {
+			// Verify S3 download redirect and bytes, then stop: unlist/relist/search/delete are
+			// SQLite metadata, not the store.
+			if got := getFollowS3(t, s, s.S3, "/nuget/"+repo+"/v3-flatcontainer/"+lid+"/1.0.0/"+lid+".1.0.0.nupkg"); !bytes.Equal(got, nupkg) {
+				t.Fatalf("GET pushed package from S3: %d bytes, want %d identical bytes", len(got), len(nupkg))
+			}
+			return
 		}
 
 		// Unlisted: still in the version list, not listed in the registration.

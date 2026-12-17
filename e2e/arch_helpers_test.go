@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,19 +56,30 @@ type archPackages struct {
 	anchor10, anchor11, anchor10Conflict, data []byte
 }
 
-// buildArchPackages builds the test packages with nfpm.
+var archBuild struct {
+	once sync.Once
+	pkgs *archPackages
+}
+
+// buildArchPackages builds the test packages with nfpm once per run of the tests.
 func buildArchPackages(t *testing.T) *archPackages {
 	t.Helper()
-	r := RunClientResult(t, nfpmImage, ClientOpts{Cmd: []string{nfpmBuildScript}})
-	if r.ExitCode != 0 {
-		t.Fatalf("building Arch packages with nfpm failed (exit %d):\n%s", r.ExitCode, r.Output)
+	archBuild.once.Do(func() {
+		r := RunClientResult(t, nfpmImage, ClientOpts{Cmd: []string{nfpmBuildScript}})
+		if r.ExitCode != 0 {
+			t.Fatalf("building Arch packages with nfpm failed (exit %d):\n%s", r.ExitCode, r.Output)
+		}
+		archBuild.pkgs = &archPackages{
+			anchor10:         r.ReadFile(t, "/out/anchor10"),
+			anchor11:         r.ReadFile(t, "/out/anchor11"),
+			anchor10Conflict: r.ReadFile(t, "/out/anchor10c"),
+			data:             r.ReadFile(t, "/out/data"),
+		}
+	})
+	if archBuild.pkgs == nil {
+		t.Fatal("building the Arch packages with nfpm failed in another test")
 	}
-	return &archPackages{
-		anchor10:         r.ReadFile(t, "/out/anchor10"),
-		anchor11:         r.ReadFile(t, "/out/anchor11"),
-		anchor10Conflict: r.ReadFile(t, "/out/anchor10c"),
-		data:             r.ReadFile(t, "/out/data"),
-	}
+	return archBuild.pkgs
 }
 
 // goArchPkg returns a package written here: .PKGINFO of name, version and arch, then the files of

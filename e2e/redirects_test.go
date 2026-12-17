@@ -46,8 +46,7 @@ func redirectsOf(t *testing.T, s *Server, repo string) []redirectJSON {
 func TestRepoRedirects(t *testing.T) {
 	t.Parallel()
 	OnLocalDisk(t, func(t *testing.T, opts ServerOpts) {
-		// Its own server: it reads the Docker catalog of every image of the server.
-		s := StartServer(t, opts)
+		s := ServerFor(t, opts)
 		writer, pass := RandName("writer"), randHex(12)
 		s.CreateUser(t, writer, pass)
 
@@ -187,21 +186,35 @@ func TestRepoRedirects(t *testing.T) {
 			if got := headDigest(t, s, s.AdminBasic(), renamed+"/app", "v1"); !strings.HasPrefix(got, "sha256:") {
 				t.Fatalf("the push through %s: %s/app:v1 has the digest %q", old, renamed, got)
 			}
-			resp, b = ociDo(t, s, http.MethodGet, "/v2/_catalog", nil, s.AdminBasic(), nil)
-			wantOCI(t, "GET /v2/_catalog", resp, b, http.StatusOK, "")
-			var cat struct {
-				Repositories []string `json:"repositories"`
-			}
-			if err := json.Unmarshal(b, &cat); err != nil {
-				t.Fatal(err)
+			var repos []string
+			catPath := "/v2/_catalog?n=1000"
+			for range 50 {
+				resp, b = ociDo(t, s, http.MethodGet, catPath, nil, s.AdminBasic(), nil)
+				wantOCI(t, "GET "+catPath, resp, b, http.StatusOK, "")
+				var cat struct {
+					Repositories []string `json:"repositories"`
+				}
+				if err := json.Unmarshal(b, &cat); err != nil {
+					t.Fatal(err)
+				}
+				repos = append(repos, cat.Repositories...)
+				link := resp.Header.Get("Link")
+				if !strings.Contains(link, `rel="next"`) {
+					break
+				}
+				start, end := strings.IndexByte(link, '<'), strings.IndexByte(link, '>')
+				if start < 0 || end <= start {
+					break
+				}
+				catPath = link[start+1 : end]
 			}
 			for _, want := range []string{renamed + "/before", renamed + "/app"} {
-				if !slices.Contains(cat.Repositories, want) {
-					t.Fatalf("catalog %v: no %s", cat.Repositories, want)
+				if !slices.Contains(repos, want) {
+					t.Fatalf("catalog %v: no %s", repos, want)
 				}
 			}
-			if slices.Contains(cat.Repositories, old+"/before") {
-				t.Fatalf("catalog %v still names the image under the old name", cat.Repositories)
+			if slices.Contains(repos, old+"/before") {
+				t.Fatalf("catalog %v still names the image under the old name", repos)
 			}
 		})
 	})

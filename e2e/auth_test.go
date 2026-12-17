@@ -175,12 +175,12 @@ func TestAuth(t *testing.T) {
 		noChallenge("UI download with a wrong password", http.MethodGet, path, Basic{s.AdminUser, "not-the-password"}, ui)
 		noChallenge("UI upload without a session", http.MethodPut, path+".ui", nil, ui)
 	})
+
+	// Runs last on this server: trips the failed sign-in limit of the host address.
+	t.Run("rate limit", func(t *testing.T) { testAuthRateLimit(t, s) })
 }
 
-func TestAuthRateLimit(t *testing.T) {
-	t.Parallel()
-	// Its own server: it trips the failed sign-in limit of its address.
-	s := StartServer(t, ServerOpts{})
+func testAuthRateLimit(t *testing.T, s *Server) {
 	repo := RandName("rl")
 	s.CreateRepo(t, repo, "maven", false, nil)
 	u, pw := RandName("victim"), "pw-"+randHex(8)
