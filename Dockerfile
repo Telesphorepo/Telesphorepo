@@ -7,7 +7,7 @@
 FROM --platform=$BUILDPLATFORM node:26.15.1-alpine3.24 AS node
 
 # The UI is platform independent: build it once on the build platform.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-alpine AS web
 RUN apk add --no-cache libatomic libgcc libstdc++
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /src/web

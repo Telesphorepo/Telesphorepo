@@ -1362,7 +1362,7 @@ func startSharedSeaweed() {
 func runSeaweed(ctx context.Context, alias string) (*testcontainers.DockerContainer, string, error) {
 	img := os.Getenv("E2E_SEAWEEDFS_IMAGE")
 	if img == "" {
-		img = "chrislusf/seaweedfs:4.58"
+		img = "chrislusf/seaweedfs:4.59"
 	}
 	s3conf := fmt.Sprintf(`{"identities":[{"name":"e2e","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`, seaweedAccess, seaweedSecret)
 	var c *testcontainers.DockerContainer
