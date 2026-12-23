@@ -16,7 +16,7 @@ import (
 // The fixed parts of the Worker configuration.
 const (
 	workerName        = "telesphorepo-edge"
-	compatibilityDate = "2026-12-12"
+	compatibilityDate = "2026-12-17"
 	copyQueueBinding  = "COPY"
 )
 
